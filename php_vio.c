@@ -8536,7 +8536,11 @@ void vio_font_upload_atlas_to_gpu(vio_font_object *font,
                                   unsigned char *atlas_bitmap)
 {
     if (backend && backend->upload_font_atlas) {
-        backend->upload_font_atlas(font, font->atlas_w, font->atlas_h, atlas_bitmap, 1);
+        if (backend->upload_font_atlas(font, font->atlas_w, font->atlas_h, atlas_bitmap, 1) != 0) {
+            /* Without a texture the glyph quads would draw as solid blocks: say why. */
+            php_error_docref(NULL, E_WARNING, "vio_font: the glyph atlas (%d x %d) could not be uploaded on backend '%s'",
+                             font->atlas_w, font->atlas_h, backend->name);
+        }
     }
 
 #ifdef HAVE_D3D11
@@ -15904,8 +15908,9 @@ ZEND_FUNCTION(vio_render_target_texture)
 #ifdef HAVE_METAL
     /* For Metal: register the RT's MTLTexture into the texture registry so the
      * 2D batch can bind it via texture_id, then store that id on the texture
-     * wrapper. The registry slot is cleared lazily by other deletes; the actual
-     * MTLTexture lifetime stays with the RT (CFBridgingRelease in destroy). */
+     * wrapper. The slot belongs to this object and is freed with it
+     * (metal_destroy_texture_obj); the actual MTLTexture lifetime stays with the
+     * RT (CFBridgingRelease in destroy). */
     if (rt->backend_type == VIO_RT_BACKEND_METAL) {
         void *cf_tex = want_depth ? rt->metal_depth_texture
                      : (att == 0 ? rt->metal_color_texture : rt->metal_color_textures[att]);
