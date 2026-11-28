@@ -7727,7 +7727,15 @@ static void metal_destroy_texture_obj(void *tex_ptr)
 {
     vio_texture_object *tex = (vio_texture_object *)tex_ptr;
     if (tex->borrowed) {
-        /* Render-target wrapper: MTLTexture + wrapper struct belong to the RT. */
+        /* Render-target view: MTLTexture + wrapper struct belong to the RT, but
+         * the 2D registry slot was taken for this object alone. Without giving it
+         * back, VIO_METAL_MAX_TEXTURES calls of vio_render_target_texture fill
+         * the registry and every later texture or font atlas draws as a solid
+         * block. */
+        if (tex->texture_id) {
+            vio_metal_delete_texture(tex->texture_id);
+            tex->texture_id = 0;
+        }
         return;
     }
     if (tex->backend_texture) {
