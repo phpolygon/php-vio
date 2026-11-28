@@ -1,3 +1,10 @@
+## [2.45.4](https://github.com/phpolygon/php-vio/compare/v2.45.3...v2.45.4) (2026-11-28)
+
+
+### Bug Fixes
+
+* **metal:** free the texture slot of a render target view ([a8eb866](https://github.com/phpolygon/php-vio/commit/a8eb866699bbb6db7503c4db646a3e015f5726e2))
+
 ## [2.45.3](https://github.com/phpolygon/php-vio/compare/v2.45.2...v2.45.3) (2026-11-28)
 
 
