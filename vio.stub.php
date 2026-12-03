@@ -1185,6 +1185,26 @@ function vio_sprite(VioContext $context, VioTexture $texture, ?array $options = 
  *                        spread in use (0 = coverage atlas). Rasterize an SDF font
  *                        at 24 px or more: below that, thin strokes come out
  *                        narrower than the coverage glyphs.
+ *   'em_size' => true    Rasterize the glyphs per em: $size * $scale px = 1 em, the
+ *                        size the HarfBuzz advances are laid out with. By default
+ *                        the shaped path rasterizes per pixel height (hhea ascender
+ *                        - descender = size), so a font whose ascender - descender
+ *                        exceeds its unitsPerEm gets glyphs smaller than their
+ *                        advances (Inter 83 %, Noto Sans CJK 69 %, Noto Sans Arabic
+ *                        about half) and looks letter-spaced. With the option widths,
+ *                        wrapping and the first baseline stay as they are; the
+ *                        glyphs, and with them the single-line height of
+ *                        vio_text_measure(), grow to match. The natural line height
+ *                        (multi-line text, vertical column pitch) grows with them
+ *                        to the font's own ascender - descender + line gap per em
+ *                        (Inter 1.21 x size, Noto Sans CJK 1.45, Noto Sans Arabic
+ *                        2.1); the 'line_height' option of vio_text() overrides it.
+ *                        Atlases may be a step larger and hold fewer glyphs once at
+ *                        the 4096 px limit.
+ *                        Check defined('VIO_HAS_FONT_EM_SIZE') && VIO_HAS_FONT_EM_SIZE;
+ *                        vio_font_info()['em_size'] reports it. Needs the HarfBuzz
+ *                        build; vio_font_load_async() fonts have no shaping (their
+ *                        advances and glyphs both stay per pixel height).
  *
  * @return VioFont|false Font object or false on failure
  */
@@ -1236,7 +1256,8 @@ function vio_font_has_glyph(VioFont $font, int $codepoint): bool {}
  * Glyph atlas of a font: ['glyphs' => int (glyphs in the face; legacy path: packed
  * codepoints), 'rasterized' => int (glyphs in the atlas so far), 'atlas_size' =>
  * int (side in px), 'lazy' => bool, 'sdf' => int (distance-field spread in atlas px,
- * 0 = coverage atlas)]. With HarfBuzz the atlas fills on demand on
+ * 0 = coverage atlas), 'em_size' => bool (glyphs rasterized per em, see
+ * vio_font())]. With HarfBuzz the atlas fills on demand on
  * every backend: vio_text rasterizes new glyphs and uploads only the rectangle
  * they dirtied; vio_text_measure rasterizes nothing. False for an invalid font.
  */
