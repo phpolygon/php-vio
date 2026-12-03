@@ -227,7 +227,7 @@ function run_backend(string $name, array $extra, string $tmp): string {
     return $fail ? "FAIL\n  " . implode("\n  ", $fail) : "OK";
 }
 
-$tmp = __DIR__ . '/306_srgb_tmp.tga';
+$tmp = __DIR__ . '/309_srgb_tmp.tga';
 foreach (['opengl', 'd3d11', 'd3d12', 'metal', 'vulkan'] as $b) {
     echo "$b: ", run_backend($b, [], $tmp), "\n";
 }
@@ -242,7 +242,7 @@ echo "d3d12_hw: ", $gpu ? run_backend('d3d12', ['headless_hardware' => true], $t
 echo "DONE\n";
 ?>
 --CLEAN--
-<?php @unlink(__DIR__ . '/306_srgb_tmp.tga'); ?>
+<?php @unlink(__DIR__ . '/309_srgb_tmp.tga'); ?>
 --EXPECTF--
 opengl: %r(OK|skip \(.*\))%r
 d3d11: %r(OK|skip \(.*\))%r
