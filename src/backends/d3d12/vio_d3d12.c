@@ -73,16 +73,36 @@ static void d3d12_execute_lists(UINT count, ID3D12CommandList *const *lists)
     ID3D12CommandQueue_ExecuteCommandLists(vio_d3d12.cmd_queue, count, lists);
 }
 
+/* Shader Model 6.x versions are major * 10 + minor (60..69); 6.10 is 610, since
+ * 70 would read as 7.0. The numbers stay ordered, so ">= 6x" checks hold.
+ * Encode and decode only through these two. */
+static int d3d12_rt_depth32(const vio_render_target_object *rt);
+
+#define VIO_D3D12_SM_MAX_MINOR 10
+
+static int d3d12_sm_encode(int minor)
+{
+    return minor < 10 ? 60 + minor : 600 + minor;
+}
+
+static int d3d12_sm_minor(int version)
+{
+    return version >= 600 ? version - 600 : version - 60;
+}
+
 /* CheckFeatureSupport is deprecated from Agility 1.620 on (debug layer id=989).
- * CheckFeatureSupport1 clamps the answer to the SDK version it is given: passing
- * the active runtime's version keeps the real capabilities. Runtimes without
+ * CheckFeatureSupport1 clamps the answer to the SDK version it is given: the
+ * active Agility runtime's, else the version of the headers vio was built with,
+ * which keeps the real capabilities. A device from vio_adapters() on the OS call
+ * path can share the runtime (and debug layer) of a context, so this does not
+ * depend on how the current context was created. Runtimes without
  * ID3D12Device16 take the old call. */
 static HRESULT d3d12_check_feature(ID3D12Device *dev, D3D12_FEATURE feature, void *data, UINT size)
 {
     ID3D12Device16 *dev16 = NULL;
-    if (vio_d3d12.agility_sdk > 0
-        && SUCCEEDED(ID3D12Device_QueryInterface(dev, &IID_ID3D12Device16, (void **)&dev16)) && dev16) {
-        HRESULT hr = ID3D12Device16_CheckFeatureSupport1(dev16, feature, data, size, (UINT)vio_d3d12.agility_sdk);
+    if (SUCCEEDED(ID3D12Device_QueryInterface(dev, &IID_ID3D12Device16, (void **)&dev16)) && dev16) {
+        UINT version = vio_d3d12.agility_sdk > 0 ? (UINT)vio_d3d12.agility_sdk : (UINT)D3D12_SDK_VERSION;
+        HRESULT hr = ID3D12Device16_CheckFeatureSupport1(dev16, feature, data, size, version);
         ID3D12Device16_Release(dev16);
         return hr;
     }
@@ -1776,6 +1796,17 @@ static int d3d12_init(vio_config *cfg)
         vio_d3d12.dump_file_os = have_df && df.SupportedByOS;
         vio_d3d12.dump_file_tier = have_df ? (int)df.DumpFileDriverTier : 0;
     }
+    /* Agility 1.621: same rule, older runtimes reject the queries. */
+    {
+        D3D12_FEATURE_DATA_UAV_OF_DEPTH_STENCIL ud;
+        memset(&ud, 0, sizeof(ud));
+        vio_d3d12.uav_of_depth = SUCCEEDED(d3d12_check_feature(vio_d3d12.device, D3D12_FEATURE_UAV_OF_DEPTH_STENCIL, &ud, sizeof(ud)))
+            && ud.UAVOfDepthStencilSupported;
+        D3D12_FEATURE_DATA_VARIABLE_GROUPSHARED_LIMITS gs;
+        memset(&gs, 0, sizeof(gs));
+        vio_d3d12.groupshared_limit_cs = SUCCEEDED(d3d12_check_feature(vio_d3d12.device, D3D12_FEATURE_VARIABLE_GROUPSHARED_LIMITS, &gs, sizeof(gs)))
+            ? (int)gs.MaxGroupSharedMemoryPerGroupCS : 0;
+    }
     /* Variable rate shading capability (GAP-PHASE5 Block 12). */
     {
         D3D12_FEATURE_DATA_D3D12_OPTIONS6 o6 = {0};
@@ -1792,8 +1823,8 @@ static int d3d12_init(vio_config *cfg)
     }
 
     vio_hlsl_set_16bit_types(0);   /* FXC / SM < 6.2: min16float as before */
-    /* 6 = highest 6.x; 60..69 (major * 10 + minor) pins the profile, values above
-     * the device / DXC maximum clamp to it. Without the option,
+    /* 6 = highest 6.x; 60..69 (major * 10 + minor) or 610 pins the profile,
+     * values above the device / DXC maximum clamp to it. Without the option,
      * VIO_D3D12_SHADER_MODEL (same encoding) applies. */
     int sm_req = cfg->shader_model;
     if (sm_req == 0) {
@@ -1804,15 +1835,16 @@ static int d3d12_init(vio_config *cfg)
     }
     /* 50..59 = FXC 5.1 explicitly; other values >= 6 (pre-pinning callers passed
      * 6) take DXC, capped at the pinned minor. */
-    int sm_cap_minor = (sm_req >= 60 && sm_req <= 69) ? sm_req - 60 : 9;
+    int sm_cap_minor = ((sm_req >= 60 && sm_req <= 69) || sm_req == 610)
+        ? d3d12_sm_minor(sm_req) : VIO_D3D12_SM_MAX_MINOR;
     if (sm_req >= 6 && !(sm_req >= 50 && sm_req <= 59)) {
         if (cfg->dxc_dir[0]) vio_dxc_set_dir(cfg->dxc_dir);
         /* The runtime rejects HighestShaderModel values it does not know
-         * (E_INVALIDARG), so walk down from 6.9 until it answers; it then
+         * (E_INVALIDARG), so walk down from 6.10 until it answers; it then
          * lowers the value to what the device supports. D3D_SHADER_MODEL
          * values are 0xMm, written as numbers so older SDK headers work. */
         int device_minor = -1;
-        for (int v = 0x69; v >= 0x60 && device_minor < 0; v--) {
+        for (int v = 0x60 + VIO_D3D12_SM_MAX_MINOR; v >= 0x60 && device_minor < 0; v--) {
             D3D12_FEATURE_DATA_SHADER_MODEL sm = { (D3D_SHADER_MODEL)v };
             if (SUCCEEDED(d3d12_check_feature(vio_d3d12.device, D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm)))) {
                 if ((int)sm.HighestShaderModel >= 0x60) device_minor = (int)sm.HighestShaderModel & 0xF;
@@ -1823,7 +1855,7 @@ static int d3d12_init(vio_config *cfg)
         int dxc_minor = (device_minor >= 0 && vio_dxc_available()) ? vio_dxc_highest_minor(device_minor) : -1;
         if (dxc_minor >= 0) {
             vio_d3d12.shader_model = 6;
-            vio_d3d12.shader_model_version = 60 + dxc_minor;
+            vio_d3d12.shader_model_version = d3d12_sm_encode(dxc_minor);
             D3D12_FEATURE_DATA_D3D12_OPTIONS1 o1 = {0};
             if (SUCCEEDED(d3d12_check_feature(vio_d3d12.device, D3D12_FEATURE_D3D12_OPTIONS1, &o1, sizeof(o1))))
                 vio_d3d12.wave_ops = o1.WaveOps ? 1 : 0;
@@ -3545,16 +3577,24 @@ static ID3D12PipelineState *d3d12_pipeline_pso_for_target(vio_d3d12_pipeline *p,
     /* The mesh's own attribute offsets (OPEN-ITEMS-PLAN A31). */
     const vio_mesh_layout *ml = &vio_d3d12.mesh_layout;
     uint32_t want_layout = (p->input_elements && p->input_locations && !p->is_mesh) ? ml->key : 0;
-    if (want_samples == 1 && want_fmt == p->pso_desc.RTVFormats[0] && want_layout == 0) return p->pso;
+    int want_depth32 = vio_d3d12.current_rt_depth32;
+    if (want_samples == 1 && want_fmt == p->pso_desc.RTVFormats[0] && want_layout == 0 && !want_depth32) return p->pso;
     for (int i = 0; i < p->pso_variant_count; i++) {
         if (p->pso_variants[i].fmt == want_fmt && p->pso_variants[i].samples == want_samples
-            && p->pso_variants[i].layout == want_layout) return p->pso_variants[i].pso;
+            && p->pso_variants[i].layout == want_layout && p->pso_variants[i].depth32 == want_depth32) return p->pso_variants[i].pso;
     }
     if (p->pso_variant_count >= 16) return p->pso;
     D3D12_GRAPHICS_PIPELINE_STATE_DESC d = p->pso_desc;
     d.SampleDesc.Count = want_samples;
     d.SampleDesc.Quality = 0;
     d.RTVFormats[0] = want_fmt;
+    if (want_depth32) {
+        d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+        if (d.DepthStencilState.StencilEnable) {
+            d.DepthStencilState.StencilEnable = FALSE;
+            php_error_docref(NULL, E_WARNING, "D3D12: a 'storage' depth_only target has no stencil; the pipeline draws into it without its stencil test");
+        }
+    }
     D3D12_INPUT_ELEMENT_DESC *moved = NULL;
     if (want_layout) {
         moved = malloc(sizeof(*moved) * (size_t)p->input_count);
@@ -3576,6 +3616,7 @@ static ID3D12PipelineState *d3d12_pipeline_pso_for_target(vio_d3d12_pipeline *p,
     p->pso_variants[p->pso_variant_count].fmt = want_fmt;
     p->pso_variants[p->pso_variant_count].samples = want_samples;
     p->pso_variants[p->pso_variant_count].layout = want_layout;
+    p->pso_variants[p->pso_variant_count].depth32 = want_depth32;
     p->pso_variants[p->pso_variant_count].pso = pso;
     p->pso_variant_count++;
     return pso;
@@ -5351,8 +5392,14 @@ static int d3d12_read_render_target(void *rt_ptr, int face, int attachment, void
             const unsigned char *row = raw + (size_t)y * pitch;
             unsigned char *dst = out + (size_t)y * w * 4;
             for (int x = 0; x < w; x++) {
-                uint32_t v; memcpy(&v, row + x * 4, 4); v &= 0x00FFFFFFu;
-                unsigned char g = (unsigned char)((v * 255ULL) / 0x00FFFFFFu);
+                uint32_t v; memcpy(&v, row + x * 4, 4);
+                unsigned char g;
+                if (d3d12_rt_depth32(rt)) {
+                    float f; memcpy(&f, &v, 4);   /* compute may write anything */
+                    g = (unsigned char)(!(f > 0.0f) ? 0.0f : f >= 1.0f ? 255.0f : f * 255.0f);
+                } else {
+                    g = (unsigned char)(((v & 0x00FFFFFFu) * 255ULL) / 0x00FFFFFFu);
+                }
                 dst[x*4+0] = dst[x*4+1] = dst[x*4+2] = g; dst[x*4+3] = 255;
             }
         }
@@ -5716,6 +5763,7 @@ static void d3d12_record_bind_render_target(vio_render_target_object *rt, int fa
     /* A layered MSAA target renders single-sampled at levels > 0. */
     vio_d3d12.current_rt_samples = (rt->samples > 1 && !(rt->d3d12_msaa_layered && rt->bound_level > 0)) ? rt->samples : 1;
     vio_d3d12.current_rt_format = rt->depth_only ? DXGI_FORMAT_UNKNOWN : vio_pixel_format_to_dxgi(rt->formats[0]);
+    vio_d3d12.current_rt_depth32 = d3d12_rt_depth32(rt);
     d3d12_rearm_pso_for_target();
 }
 
@@ -5811,6 +5859,7 @@ static void d3d12_unbind_render_target(unsigned int default_fbo, int width, int 
     vio_d3d12.current_has_rtv = 1;
     vio_d3d12.current_rt_samples = 1;
     vio_d3d12.current_rt_format = vio_d3d12.swapchain_format;
+    vio_d3d12.current_rt_depth32 = 0;
     d3d12_rt_set_viewport_scissor(vio_d3d12.width, vio_d3d12.height);
     d3d12_rearm_pso_for_target();
 }
@@ -5821,7 +5870,19 @@ typedef struct _d3d12_rt_clear_job {
     int                         rtv_count;
     D3D12_CPU_DESCRIPTOR_HANDLE dsv;          /* first DSV; layered targets have dsv_count */
     int                         dsv_count;
+    int                         depth32;      /* D32 float DSV: no stencil plane to clear */
 } d3d12_rt_clear_job;
+
+/* 'storage' depth_only targets use D32 float, everything else D24S8. */
+static int d3d12_rt_depth32(const vio_render_target_object *rt)
+{
+    return rt->storage && rt->depth_only;
+}
+
+static D3D12_CLEAR_FLAGS d3d12_depth_clear_flags(int depth32)
+{
+    return depth32 ? D3D12_CLEAR_FLAG_DEPTH : D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL;
+}
 
 static void d3d12_record_rt_clear(ID3D12GraphicsCommandList *list, void *user)
 {
@@ -5835,7 +5896,7 @@ static void d3d12_record_rt_clear(ID3D12GraphicsCommandList *list, void *user)
     for (int i = 0; i < n; i++) {
         D3D12_CPU_DESCRIPTOR_HANDLE d = { job->dsv.ptr + (SIZE_T)i * vio_d3d12.dsv_descriptor_size };
         ID3D12GraphicsCommandList_ClearDepthStencilView(list, d,
-            D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0, 0, NULL);
+            d3d12_depth_clear_flags(job->depth32), 1.0f, 0, 0, NULL);
     }
 }
 
@@ -6032,8 +6093,14 @@ static int d3d12_create_render_target(void *rt_ptr, int width, int height, int h
     depth_res_desc.Format = depth_srv ? DXGI_FORMAT_R24G8_TYPELESS : DXGI_FORMAT_D24_UNORM_S8_UINT;
     depth_res_desc.SampleDesc.Count = samples;   /* multisampled with the colour (DSV infers 2DMS) */
     depth_res_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    /* 'storage' depth_only: UAVs of depth exist for D32 (not D24S8). */
+    int depth32 = d3d12_rt_depth32(rt);
+    if (depth32) {
+        depth_res_desc.Format = DXGI_FORMAT_R32_TYPELESS;
+        depth_res_desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    }
     D3D12_CLEAR_VALUE depth_clear = {0};
-    depth_clear.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    depth_clear.Format = depth32 ? DXGI_FORMAT_D32_FLOAT : DXGI_FORMAT_D24_UNORM_S8_UINT;
     depth_clear.DepthStencil.Depth = 1.0f;
     ID3D12Resource *depth_res = NULL;
     hr = ID3D12Device_CreateCommittedResource(vio_d3d12.device, &depth_heap_props, D3D12_HEAP_FLAG_NONE, &depth_res_desc,
@@ -6045,7 +6112,7 @@ static int d3d12_create_render_target(void *rt_ptr, int width, int height, int h
     rt->d3d12_depth_resource = depth_res;
 
     D3D12_DEPTH_STENCIL_VIEW_DESC dsv_view_desc = {0};
-    dsv_view_desc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    dsv_view_desc.Format = depth32 ? DXGI_FORMAT_D32_FLOAT : DXGI_FORMAT_D24_UNORM_S8_UINT;
     dsv_view_desc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
     D3D12_CPU_DESCRIPTOR_HANDLE dsv_handle;
     ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(dsv_heap, &dsv_handle);
@@ -6082,7 +6149,7 @@ static int d3d12_create_render_target(void *rt_ptr, int width, int height, int h
         uint64_t cpu, gpu;
         if (d3d12_rt_alloc_srv(&cpu, &gpu) == 0) {
             D3D12_SHADER_RESOURCE_VIEW_DESC sd = {0};
-            sd.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+            sd.Format = depth32 ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
             sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
             if (rt->is_cube) {
                 sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
@@ -6145,6 +6212,7 @@ static int d3d12_create_render_target(void *rt_ptr, int width, int height, int h
     {
         d3d12_rt_clear_job job = {0};
         job.dsv = dsv_handle;
+        job.depth32 = depth32;
         job.dsv_count = layers;
         if (!depth_only && rt->d3d12_rtv_heap) {
             ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart((ID3D12DescriptorHeap *)rt->d3d12_rtv_heap, &job.rtv0);
@@ -7085,17 +7153,19 @@ static int d3d12_update_font_atlas(void *font_obj, const unsigned char *r8, int 
 /* ── Shaders ──────────────────────────────────────────────────────── */
 
 /* HLSL target of the SPIRV-Cross transpile: the compile profile, so wave
- * intrinsics (subgroups, SM 6.0+) are emitted when DXC is in use. */
+ * intrinsics (subgroups, SM 6.0+) are emitted when DXC is in use. SPIRV-Cross
+ * has no 6.10 code path, 6.9 HLSL compiles unchanged under *_6_10. */
 static int d3d12_hlsl_target(void)
 {
-    return vio_d3d12.shader_model == 6 ? vio_d3d12.shader_model_version : 51;
+    if (vio_d3d12.shader_model != 6) return 51;
+    return vio_d3d12.shader_model_version > 69 ? 69 : vio_d3d12.shader_model_version;
 }
 
 /* "vs_5_1" -> "vs_6_<minor>" under Shader Model 6, unchanged otherwise. */
 static const char *d3d12_profile(const char *profile, char *buf, size_t n)
 {
     if (vio_d3d12.shader_model != 6 || strlen(profile) < 6) return profile;
-    snprintf(buf, n, "%.2s_%d_%d", profile, vio_d3d12.shader_model_version / 10, vio_d3d12.shader_model_version % 10);
+    snprintf(buf, n, "%.2s_6_%d", profile, d3d12_sm_minor(vio_d3d12.shader_model_version));
     return buf;
 }
 
@@ -7582,11 +7652,11 @@ static int d3d12_describe(vio_backend_description *out)
     }
     snprintf(fl_name, sizeof(fl_name), "fl_%d_%d", (flv >> 12) & 0xF, (flv >> 8) & 0xF);
     int sm_max = 51;
-    for (int v = 0x69; v >= 0x60; v--) {
+    for (int v = 0x60 + VIO_D3D12_SM_MAX_MINOR; v >= 0x60; v--) {
         D3D12_FEATURE_DATA_SHADER_MODEL sm = { (D3D_SHADER_MODEL)v };
         if (SUCCEEDED(d3d12_check_feature(vio_d3d12.device, D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm)))) {
             if ((int)sm.HighestShaderModel >= 0x60)
-                sm_max = ((int)sm.HighestShaderModel >> 4) * 10 + ((int)sm.HighestShaderModel & 0xF);
+                sm_max = d3d12_sm_encode((int)sm.HighestShaderModel & 0xF);
             break;
         }
     }
@@ -7604,6 +7674,11 @@ static int d3d12_describe(vio_backend_description *out)
     out->cap_names[out->cap_count] = "async_commands";   out->cap_values[out->cap_count++] = vio_d3d12.async_commands != 0;
     out->cap_names[out->cap_count] = "fence_barriers";   out->cap_values[out->cap_count++] = vio_d3d12.fence_barriers_tier != 0;
     out->cap_names[out->cap_count] = "dump_file";        out->cap_values[out->cap_count++] = vio_d3d12.dump_file_os;
+    out->cap_names[out->cap_count] = "uav_of_depth";     out->cap_values[out->cap_count++] = vio_d3d12.uav_of_depth;
+    /* More than 32 KiB groupshared needs [GroupSharedLimit], i.e. a 6.10 context. */
+    out->cap_names[out->cap_count] = "variable_groupshared";
+    out->cap_values[out->cap_count++] = vio_d3d12.shader_model == 6 && vio_d3d12.shader_model_version >= 610
+        && vio_d3d12.groupshared_limit_cs > 32768;
     out->vendor_id = vio_d3d12.vendor_id;
     out->driver = vio_d3d12.driver;
     out->vram_bytes = vio_d3d12.vram_bytes;
@@ -7778,6 +7853,7 @@ static void d3d12_begin_frame(void)
     /* Track current render target */
     vio_d3d12.current_rt_samples = 1;
     vio_d3d12.current_rt_format = vio_d3d12.swapchain_format;
+    vio_d3d12.current_rt_depth32 = 0;
     vio_d3d12.current_rtv = screen_rtv;
     vio_d3d12.current_rtvs[0] = screen_rtv;
     vio_d3d12.current_rtv_count = 1;
@@ -8346,7 +8422,7 @@ static void d3d12_clear(float r, float g, float b, float a)
 
     ID3D12GraphicsCommandList_ClearDepthStencilView(vio_d3d12.cmd_list,
                                                      vio_d3d12.current_dsv,
-                                                     D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL,
+                                                     d3d12_depth_clear_flags(vio_d3d12.current_rt_depth32),
                                                      1.0f, 0, 0, NULL);
 }
 
@@ -8737,6 +8813,12 @@ static ID3D12Resource *d3d12_image_target(const vio_d3d12_texture *dt, DXGI_FORM
     if (dt->rt_owner) {
         const vio_render_target_object *rt = (const vio_render_target_object *)dt->rt_owner;
         int a = dt->rt_attachment;
+        if (a < 0) {   /* the depth of a 'storage' depth_only target, through its R32_FLOAT UAV */
+            if (!d3d12_rt_depth32(rt)) return NULL;
+            *fmt = DXGI_FORMAT_R32_FLOAT;
+            *state = rt->d3d12_depth_is_srv ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_DEPTH_WRITE;
+            return (ID3D12Resource *)rt->d3d12_depth_resource;
+        }
         if (!rt->storage || a < 0 || a >= VIO_MAX_COLOR_ATTACHMENTS) return NULL;
         *fmt = vio_pixel_format_to_dxgi(rt->formats[a]);
         *state = rt->d3d12_color_is_srv ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -9531,7 +9613,7 @@ static void *d3d12_create_rt_pipeline(const vio_rt_pipeline_desc *desc)
     p->callable_count = desc->callable_count;
 
     char profile[16];
-    int minor = vio_d3d12.shader_model_version % 10;
+    int minor = d3d12_sm_minor(vio_d3d12.shader_model_version);
     snprintf(profile, sizeof(profile), "lib_6_%d", minor < 3 ? 3 : minor);
     if (vio_dxc_compile(desc->hlsl, NULL, profile, 0, vio_d3d12.native16, &dxil, &dxil_len, &err) != 0 || !dxil) {
         php_error_docref(NULL, E_WARNING, "D3D12: ray tracing library (%s): %s", profile, err ? err : "compile failed");
@@ -10226,12 +10308,14 @@ static const vio_gpu_mark_result *d3d12_gpu_marks(void)
  * per compile target (51, 60..69). */
 static int d3d12_stage_supported(int stage, const char *profile)
 {
-    static int cache[20][VIO_PROBE_COUNT];
+    static int cache[11 + VIO_D3D12_SM_MAX_MINOR][VIO_PROBE_COUNT];
     static int cache_init = 0;
     if (!cache_init) { memset(cache, 0xFF, sizeof(cache)); cache_init = 1; }   /* -1 = untried */
     if (stage < 0 || stage >= VIO_PROBE_COUNT) return 0;
     int target = d3d12_hlsl_target();
-    int row = target >= 60 && target <= 69 ? target - 50 : 0;   /* 0 = FXC 5.1, 10..19 = SM 6.0..6.9 */
+    /* 0 = FXC 5.1, 10..20 = SM 6.0..6.10: keyed by the compile profile, not the
+     * (clamped) transpile target. */
+    int row = vio_d3d12.shader_model == 6 ? 10 + d3d12_sm_minor(vio_d3d12.shader_model_version) : 0;
     if (cache[row][stage] >= 0) return cache[row][stage];
     int ok = 0;
     if (vio_hlsl_stage_supported(stage)) {
@@ -10319,6 +10403,7 @@ static int d3d12_supports_feature(vio_feature feature)
         case VIO_FEATURE_RENDER_TARGET_DEPTH: return 1;
         case VIO_FEATURE_RENDER_TARGET_DEPTH_SAMPLE: return 1; /* typeless R24G8 depth + SRV, PIXEL_SHADER_RESOURCE between binds */
         case VIO_FEATURE_RENDER_TARGET_STORAGE: return 1; /* ALLOW_UNORDERED_ACCESS attachments, typed UAVs in the compute table */
+    case VIO_FEATURE_DEPTH_STORAGE: return vio_d3d12.uav_of_depth; /* D32 UAV (Agility 1.621, device dependent) */
         case VIO_FEATURE_UPSCALER_NATIVE:       return d3d12_upscaler_any();   /* FSR 3.1 runtime found + accepts the device */
         case VIO_FEATURE_UPSCALER_PREPARE:      return d3d12_upscaler_prepare_possible();   /* a provider with prepare slots that does not refuse */
         /* Multisampled colour + depth resources per target, PSO SampleDesc
@@ -11263,6 +11348,7 @@ struct _vio_d3d12_bundle {
     UINT                       srv_base, srv_count;
     UINT                       samples;
     DXGI_FORMAT                format;
+    int                        depth32;
     int                        failed;
     int                        released;    /* GPU objects gone with the device */
     UINT64                     grave_fence; /* destroyed: free once this passed (0 = in the open frame) */
@@ -11402,6 +11488,7 @@ static void *d3d12_begin_bundle(void)
     if (!b) return NULL;
     b->samples = vio_d3d12.current_rt_samples;
     b->format  = vio_d3d12.current_rt_format;
+    b->depth32 = vio_d3d12.current_rt_depth32;
     b->cb_size = d3d12_bundle_cb_hint + 65536;   /* + one maximal CBV: an allocation never runs out unseen */
     D3D12_HEAP_PROPERTIES hp = {0};
     hp.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -11488,6 +11575,7 @@ static int d3d12_draw_bundle(void *bundle)
     if (!b || !b->list || b->failed || b->released || d3d12_brec || !vio_d3d12.in_frame || !vio_d3d12.cmd_list
         || vio_d3d12.device_lost) return -1;
     if (b->samples != vio_d3d12.current_rt_samples || b->format != vio_d3d12.current_rt_format
+        || b->depth32 != vio_d3d12.current_rt_depth32
         || vio_d3d12.vrs_image_active) return -1;   /* recorded again */
     /* the bundle sets the graphics root signature and heaps: the caller's must match */
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(vio_d3d12.cmd_list, vio_d3d12.root_signature);

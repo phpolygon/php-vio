@@ -35,7 +35,7 @@ $ver = $info['shader_model_version'] ?? 0;
 if (getenv('VIO_REQUIRE_SM6') && $sm !== 6) echo "FAIL: VIO_REQUIRE_SM6 set but shader_model is $sm (dxc_dir '$dir')\n";
 echo "shader_model: ", $sm === 6 ? "6" : ($sm === 5 ? "5 (DXC unavailable, FXC fallback)" : "unexpected $sm"), "\n";
 /* The profile is the highest 6.x device and DXC agree on; FXC reports 5.1. */
-$verOk = $sm === 6 ? ($ver >= 60 && $ver <= 69) : $ver === 51;
+$verOk = $sm === 6 ? (($ver >= 60 && $ver <= 69) || $ver === 610) : $ver === 51;
 echo "version: ", $verOk ? "OK" : "FAIL $ver", "\n";
 
 /* Graphics: a green quad through the requested shader model. */

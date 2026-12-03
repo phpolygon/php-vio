@@ -25,7 +25,7 @@
  *                       vio_swapchain_info()['hdr_composite'] says whether it is in use,
  *                       shader_model => 6: compile D3D12 shaders with DXC to DXIL (needs dxcompiler.dll +
  *                       dxil.dll, optionally located via dxc_dir => directory; falls back to FXC 5.1). The
- *                       profile is the highest 6.x the device and DXC accept; 60..69 pins it
+ *                       profile is the highest 6.x the device and DXC accept; 60..69 or 610 (6.10) pins it
  *                       (62 = SM 6.2, clamped to that maximum; 50..59 = FXC 5.1; without the option the
  *                       environment variable VIO_D3D12_SHADER_MODEL applies). SM 6 enables subgroup
  *                       operations (VIO_FEATURE_SUBGROUP) on devices with wave ops),
@@ -789,7 +789,7 @@ function vio_shader_cache_stats(): array {}
  * (0 = driver default), 'waitable' => bool (frame-latency waitable object in use),
  * 'hdr_output' => bool (HDR10 backbuffer), 'format' => int (0 RGBA8, 8 RGB10A2),
  * 'shader_model' => int (D3D12: 6 with DXC / DXIL, 5 with FXC; D3D11: 5; 0 elsewhere),
- * 'shader_model_version' => int (compile profile as major * 10 + minor: D3D12 60..69 with DXC,
+ * 'shader_model_version' => int (compile profile as major * 10 + minor: D3D12 60..69, 610 for 6.10, with DXC,
  * 51 with FXC; D3D11 50; 0 elsewhere), 'agility_sdk' => int (D3D12: the Agility SDK version
  * the device runs on, 0 = OS runtime; 0 elsewhere)].
  */
@@ -2531,6 +2531,11 @@ function vio_draw_instanced(VioContext $context, VioMesh $mesh, array|string $ma
  *                                               //   VIO_FEATURE_RENDER_TARGET_STORAGE (D3D12, Vulkan). Dispatch
  *                                               //   async inside the frame or sync outside it. Vulkan stores
  *                                               //   RGBA8 as R8G8B8A8 there (the 2D batch skips such targets).
+ *                                               //   With 'depth_only': the depth buffer itself is the storage
+ *                                               //   image (r32f, read and write), stored as D32 float without
+ *                                               //   stencil; single-sample 2D, no mipmaps. Needs
+ *                                               //   VIO_FEATURE_DEPTH_STORAGE (D3D12 with UAVs of depth,
+ *                                               //   Agility SDK 1.621, device dependent).
  *                      'layers' => int]         // 2..64: 2D array target (colour or depth_only, every layer with its
  *                                               //   own depth; single attachment, single-sampled, no mips). Bind one
  *                                               //   layer with vio_bind_render_target($ctx, $rt, $layer), read it with
