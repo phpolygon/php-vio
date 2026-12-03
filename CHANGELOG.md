@@ -1,3 +1,11 @@
+# [2.48.0](https://github.com/phpolygon/php-vio/compare/v2.47.1...v2.48.0) (2026-12-03)
+
+
+### Features
+
+* **mesh:** raw vertex and index strings in vio_mesh ([6be0f91](https://github.com/phpolygon/php-vio/commit/6be0f9132b33943bdda64c37aa38236ab8c89d50))
+* **texture:** per-texture sRGB formats ([1a21c19](https://github.com/phpolygon/php-vio/commit/1a21c1982747a0519dcb2cd62c0554558d55b78b))
+
 ## [2.47.1](https://github.com/phpolygon/php-vio/compare/v2.47.0...v2.47.1) (2026-12-03)
 
 
