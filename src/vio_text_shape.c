@@ -190,10 +190,18 @@ int vio_text_shape_init_font(vio_font_object *font)
         hb_font_destroy(hbf);
         return 0;
     }
-    float scale = stbtt_ScaleForPixelHeight(&a->info, font->font_size);
+    /* Two stb scales: "pixel height" makes the hhea ascender - descender
+     * font_size px high, "em" makes the em font_size px, which is what HarfBuzz
+     * lays out with above. Glyphs (and the natural line height, which has to
+     * fit them) use the former unless the font asked for 'em_size'. */
+    float height_scale = stbtt_ScaleForPixelHeight(&a->info, font->font_size);
+    float scale = font->em_size ? stbtt_ScaleForMappingEmToPixels(&a->info, font->font_size)
+                                : height_scale;
     int num_glyphs = a->info.numGlyphs > 0 ? a->info.numGlyphs : 1;
     a->pad = font->sdf_spread > 0 ? font->sdf_spread : 0;
-    int side = shape_atlas_side(num_glyphs, font->font_size, a->pad);
+    /* Larger glyphs need a larger cell estimate (smaller ones keep the default). */
+    float cell = scale > height_scale ? font->font_size * (scale / height_scale) : font->font_size;
+    int side = shape_atlas_side(num_glyphs, cell, a->pad);
     a->scale = scale;
     a->side = side;
     a->num_glyphs = num_glyphs;

@@ -146,4 +146,4 @@ Retail nicht ausliefert. Vor jedem Push: die 13 CTest-Suiten mit den im CI gepin
 
 - 0 FAIL auf WARP 1.0.23 und RTX 2080 mit Agility 1.621.0 und auf der System-Runtime; Debug-Layer sauber.
 - Audit-Gates 070, 099, 212, 246, 247 unverändert grün.
-- Neue Tests 306, 307 (301–303 sind auf `main`, 304/305 auf offenen Branches belegt).
+- Neue Tests 306, 307 (301–304 sind auf `main`, 305 auf offenen Branches belegt).

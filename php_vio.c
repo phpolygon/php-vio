@@ -8666,6 +8666,10 @@ ZEND_FUNCTION(vio_font)
             if (spread > 32) spread = 32;
             font->sdf_spread = spread;
         }
+        /* 'em_size' => true: $size is the em size for the glyphs too, matching
+         * the advances HarfBuzz lays out. Default off (pixel-height raster). */
+        val = zend_hash_str_find(opts_ht, "em_size", sizeof("em_size") - 1);
+        font->em_size = val && zend_is_true(val);
     }
     font->ttf_len = ZSTR_LEN(contents);
     font->ttf_data = emalloc(font->ttf_len);
@@ -8686,6 +8690,7 @@ ZEND_FUNCTION(vio_font)
 
     if (!shaping_active) {
         font->sdf_spread = 0;   /* the legacy pack is coverage only */
+        font->em_size = 0;      /* and consistent in itself: advances and glyphs per pixel height */
         /* Legacy path: multi-range atlas packing (Latin, Cyrillic, Greek, CJK,
          * Hangul, ...), dynamically sized to this font's glyph set. */
         unsigned char *atlas_bitmap = NULL;
@@ -9156,6 +9161,7 @@ ZEND_FUNCTION(vio_font_info)
     add_assoc_long(return_value, "atlas_size", side);
     add_assoc_bool(return_value, "lazy", lazy);
     add_assoc_long(return_value, "sdf", font->sdf_spread);
+    add_assoc_bool(return_value, "em_size", font->em_size);
 }
 
 ZEND_FUNCTION(vio_font_has_glyph)
@@ -14140,6 +14146,14 @@ static void vio_register_constants(int module_number)
     REGISTER_LONG_CONSTANT("VIO_HAS_SHAPING", 1, CONST_CS | CONST_PERSISTENT);
 #else
     REGISTER_LONG_CONSTANT("VIO_HAS_SHAPING", 0, CONST_CS | CONST_PERSISTENT);
+#endif
+    /* 1 when vio_font() honours ['em_size' => true] (glyphs rasterized per em,
+     * like the advances). It is part of the shaped path, so 0 without HarfBuzz;
+     * undefined on versions that predate the option. */
+#ifdef HAVE_HARFBUZZ
+    REGISTER_LONG_CONSTANT("VIO_HAS_FONT_EM_SIZE", 1, CONST_CS | CONST_PERSISTENT);
+#else
+    REGISTER_LONG_CONSTANT("VIO_HAS_FONT_EM_SIZE", 0, CONST_CS | CONST_PERSISTENT);
 #endif
 }
 

@@ -230,6 +230,7 @@ jobs:
             tests/core/187_backend_benchmark.phpt \
             tests/render3d/188_readback_latest_frame_all_backends.phpt \
             tests/render2d/189_glyph_atlas_lazy_all_backends.phpt \
+            tests/render2d/304_font_em_size.phpt \
             tests/render3d/190_ktx2_cubemap_3d_all_backends.phpt \
             tests/render3d/191_astc_textures_all_backends.phpt \
             tests/render2d/192_vertical_text.phpt \
@@ -478,6 +479,7 @@ jobs:
             tests/core/187_backend_benchmark.phpt \
             tests/render3d/188_readback_latest_frame_all_backends.phpt \
             tests/render2d/189_glyph_atlas_lazy_all_backends.phpt \
+            tests/render2d/304_font_em_size.phpt \
             tests/render3d/190_ktx2_cubemap_3d_all_backends.phpt \
             tests/render3d/191_astc_textures_all_backends.phpt \
             tests/render2d/192_vertical_text.phpt \
@@ -1279,6 +1281,7 @@ jobs:
             tests/core/187_backend_benchmark.phpt `
             tests/render3d/188_readback_latest_frame_all_backends.phpt `
             tests/render2d/189_glyph_atlas_lazy_all_backends.phpt `
+            tests/render2d/304_font_em_size.phpt `
             tests/render3d/190_ktx2_cubemap_3d_all_backends.phpt `
             tests/render3d/191_astc_textures_all_backends.phpt `
             tests/render2d/192_vertical_text.phpt `
