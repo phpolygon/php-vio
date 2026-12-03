@@ -728,12 +728,18 @@ function vio_pixel_ratio(VioContext|VioWindow $context): float {}
  * If no layout is provided, defaults to position-only (vec3, location 0).
  *
  * @param array $config Mesh configuration:
- *   - 'vertices' (float[]) - flat interleaved vertex data (required)
+ *   - 'vertices' (float[]|string) - flat interleaved vertex data (required): a float array,
+ *     or a string of packed little-endian float32 (pack('g*', ...)) holding whole vertices
+ *     of the layout; the string is read in place, no PHP array is built
  *   - 'layout' (array) - vertex attribute layout (optional, see above)
- *   - 'indices' (int[]) - index buffer (optional). Stored as uint16 when every index
- *     is < 65536 (half the index bandwidth), else uint32.
- *   - 'index_type' (int, optional) - VIO_INDEX_UINT32 forces 32-bit indices
- * @return VioMesh|false Mesh object or false on failure
+ *   - 'indices' (int[]|string, optional) - index buffer. An int array is stored as uint16
+ *     when every index is < 65536 (half the index bandwidth), else uint32. A string holds
+ *     packed little-endian uint16 (pack('v*', ...)) or uint32 (pack('V*', ...)) indices,
+ *     keeps that width and is range-checked against the vertex count
+ *   - 'index_type' (int, optional) - for an int array VIO_INDEX_UINT32 forces 32-bit
+ *     indices; for a string it declares the packed width, VIO_INDEX_UINT16 or
+ *     VIO_INDEX_UINT32 (default)
+ * @return VioMesh|false Mesh object, or false (with a warning) on failure
  */
 function vio_mesh(VioContext $context, array $config): VioMesh|false {}
 

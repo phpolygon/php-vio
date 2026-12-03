@@ -3070,15 +3070,28 @@ ZEND_FUNCTION(vio_mesh)
         RETURN_FALSE;
     }
 
-    /* Get vertices array */
+    /* 'vertices' is a PHP float array, or a string of packed little-endian
+     * float32 (pack('g*', ...)), interleaved per 'layout'. The string is read
+     * in place: no PHP array and no per-element conversion. */
     zval *vertices_zval = zend_hash_str_find(config_ht, "vertices", sizeof("vertices") - 1);
-    if (!vertices_zval || Z_TYPE_P(vertices_zval) != IS_ARRAY) {
-        php_error_docref(NULL, E_WARNING, "vio_mesh requires 'vertices' array");
+    int raw_vertices = vertices_zval && Z_TYPE_P(vertices_zval) == IS_STRING;
+    if (!vertices_zval || (Z_TYPE_P(vertices_zval) != IS_ARRAY && !raw_vertices)) {
+        php_error_docref(NULL, E_WARNING, "vio_mesh requires 'vertices' as an array or a packed float32 string");
         RETURN_FALSE;
     }
 
-    HashTable *vertices_ht = Z_ARRVAL_P(vertices_zval);
-    int vertex_data_count = zend_hash_num_elements(vertices_ht);
+    HashTable *vertices_ht = raw_vertices ? NULL : Z_ARRVAL_P(vertices_zval);
+    if (raw_vertices && Z_STRLEN_P(vertices_zval) % sizeof(float) != 0) {
+        php_error_docref(NULL, E_WARNING, "vio_mesh: raw 'vertices' string length %zu is not a multiple of 4 (float32)", Z_STRLEN_P(vertices_zval));
+        RETURN_FALSE;
+    }
+    size_t vertex_floats = raw_vertices ? Z_STRLEN_P(vertices_zval) / sizeof(float)
+                                        : (size_t)zend_hash_num_elements(vertices_ht);
+    if (vertex_floats > (size_t)INT_MAX / sizeof(float)) {
+        php_error_docref(NULL, E_WARNING, "vio_mesh: vertex data too large");
+        RETURN_FALSE;
+    }
+    int vertex_data_count = (int)vertex_floats;
 
     if (vertex_data_count == 0) {
         php_error_docref(NULL, E_WARNING, "Vertices array is empty");
@@ -3186,22 +3199,89 @@ ZEND_FUNCTION(vio_mesh)
         }
     }
 
+    if (floats_per_vertex <= 0) {
+        php_error_docref(NULL, E_WARNING, "vio_mesh: 'layout' has no usable vertex attribute");
+        RETURN_FALSE;
+    }
+    if (raw_vertices && vertex_data_count % floats_per_vertex != 0) {
+        php_error_docref(NULL, E_WARNING, "vio_mesh: raw 'vertices' hold %d floats, not a multiple of the layout's %d floats per vertex",
+                         vertex_data_count, floats_per_vertex);
+        RETURN_FALSE;
+    }
     int vertex_count = vertex_data_count / floats_per_vertex;
 
-    /* Convert PHP array to float array */
-    float *data = emalloc(sizeof(float) * vertex_data_count);
-    int i = 0;
+    /* A float array is converted into a temporary; a raw string is used in
+     * place (the backends copy it into GPU memory, nothing keeps the pointer). */
+    float *data;
     zval *val;
-    ZEND_HASH_FOREACH_VAL(vertices_ht, val) {
-        data[i++] = (float)zval_get_double(val);
-    } ZEND_HASH_FOREACH_END();
+    if (raw_vertices) {
+        data = (float *)Z_STRVAL_P(vertices_zval);
+    } else {
+        data = emalloc(sizeof(float) * vertex_data_count);
+        int i = 0;
+        ZEND_HASH_FOREACH_VAL(vertices_ht, val) {
+            data[i++] = (float)zval_get_double(val);
+        } ZEND_HASH_FOREACH_END();
+    }
 
-    /* Get optional indices */
+    /* Optional indices: a PHP int array, or a string of packed little-endian
+     * uint16 / uint32 ('index_type' => VIO_INDEX_UINT16 | VIO_INDEX_UINT32,
+     * default uint32; the bytes are taken as packed). */
     zval *indices_zval = zend_hash_str_find(config_ht, "indices", sizeof("indices") - 1);
     unsigned int *indices = NULL;
     int index_count = 0;
+    const char *raw_index_bytes = NULL;   /* string indices, used in place unless a uint32 copy is needed */
+    int raw_index_width = 0;
 
-    if (indices_zval && Z_TYPE_P(indices_zval) == IS_ARRAY) {
+    if (indices_zval && Z_TYPE_P(indices_zval) == IS_STRING) {
+        zval *width_zval = zend_hash_str_find(config_ht, "index_type", sizeof("index_type") - 1);
+        zend_long width = width_zval ? zval_get_long(width_zval) : 4;
+        const char *problem = NULL;
+        if (width != 2 && width != 4) {
+            problem = "'index_type' of a raw 'indices' string must be VIO_INDEX_UINT16 or VIO_INDEX_UINT32";
+        } else if (Z_STRLEN_P(indices_zval) % (size_t)width != 0) {
+            problem = "raw 'indices' length is not a multiple of the index width";
+        } else if (Z_STRLEN_P(indices_zval) / (size_t)width > (size_t)INT_MAX / 8) {
+            problem = "index data too large";
+        }
+        if (problem) {
+            php_error_docref(NULL, E_WARNING, "vio_mesh: %s", problem);
+            if (!raw_vertices) efree(data);
+            RETURN_FALSE;
+        }
+        raw_index_width = (int)width;
+        index_count = (int)(Z_STRLEN_P(indices_zval) / (size_t)width);
+        raw_index_bytes = Z_STRVAL_P(indices_zval);
+
+        /* Checked once here: an out-of-range index reads past the vertex buffer
+         * on the GPU. Adjacency and ray tracing work on a uint32 copy; widen
+         * only then. */
+        zval *adj_probe = zend_hash_str_find(config_ht, "adjacency", sizeof("adjacency") - 1);
+        int needs_u32 = (adj_probe && zend_is_true(adj_probe))
+            || (floats_per_vertex >= 3 && ctx->backend->supports_feature
+                && (ctx->backend->supports_feature(VIO_FEATURE_RAY_QUERY) || ctx->backend->supports_feature(VIO_FEATURE_RAYTRACING)));
+        if (needs_u32 && index_count > 0) {
+            indices = emalloc(sizeof(unsigned int) * (size_t)index_count);
+        }
+        for (int k = 0; k < index_count; k++) {
+            unsigned int v;
+            if (raw_index_width == 2) {
+                uint16_t narrow;
+                memcpy(&narrow, raw_index_bytes + (size_t)k * 2, 2);
+                v = narrow;
+            } else {
+                memcpy(&v, raw_index_bytes + (size_t)k * 4, 4);
+            }
+            if (v >= (unsigned int)vertex_count) {
+                php_error_docref(NULL, E_WARNING, "vio_mesh: raw index %u at position %d is out of range (%d vertices)", v, k, vertex_count);
+                if (indices) efree(indices);
+                if (!raw_vertices) efree(data);
+                RETURN_FALSE;
+            }
+            if (indices) indices[k] = v;
+        }
+        if (indices) raw_index_bytes = NULL;
+    } else if (indices_zval && Z_TYPE_P(indices_zval) == IS_ARRAY) {
         HashTable *indices_ht = Z_ARRVAL_P(indices_zval);
         index_count = zend_hash_num_elements(indices_ht);
         indices = emalloc(sizeof(unsigned int) * index_count);
@@ -3216,7 +3296,7 @@ ZEND_FUNCTION(vio_mesh)
         unsigned int *adj = vio_mesh_build_adjacency(data, floats_per_vertex, vertex_count, indices, index_count);
         if (!adj) {
             php_error_docref(NULL, E_WARNING, "vio_mesh: 'adjacency' needs a triangle list (3 indices / vertices per triangle, in range)");
-            efree(data);
+            if (!raw_vertices) efree(data);
             if (indices) efree(indices);
             RETURN_FALSE;
         }
@@ -3231,12 +3311,16 @@ ZEND_FUNCTION(vio_mesh)
     int index_bytes = 0;
     uint16_t *indices16 = NULL;
     const void *index_data = indices;
-    if (indices && index_count > 0) {
+    if (raw_index_bytes && index_count > 0) {
+        index_bytes = raw_index_width;   /* a raw string keeps the width it was packed in */
+        index_data = raw_index_bytes;
+    } else if (indices && index_count > 0) {
         index_bytes = 4;
         unsigned int max_index = 0;
         for (int k = 0; k < index_count; k++) if (indices[k] > max_index) max_index = indices[k];
         zval *it = zend_hash_str_find(config_ht, "index_type", sizeof("index_type") - 1);
         int forced = it ? (int)zval_get_long(it) : 0;
+        if (raw_index_width == 4) forced = 4;   /* ... also when it was widened for adjacency / ray tracing */
         if (forced != 4 && max_index < 65536) {
             indices16 = emalloc(sizeof(uint16_t) * index_count);
             for (int k = 0; k < index_count; k++) indices16[k] = (uint16_t)indices[k];
@@ -3323,7 +3407,7 @@ ZEND_FUNCTION(vio_mesh)
         mesh->backend_vb = ctx->backend->create_buffer(&vb_desc);
 
         /* Index buffer */
-        if (indices && index_count > 0) {
+        if (index_data && index_count > 0) {
             vio_buffer_desc ib_desc = {0};
             ib_desc.type = VIO_BUFFER_INDEX;
             ib_desc.data = index_data;
@@ -3332,7 +3416,9 @@ ZEND_FUNCTION(vio_mesh)
         }
     }
 
-    efree(data);
+    if (!raw_vertices) {
+        efree(data);
+    }
     if (indices) {
         efree(indices);
     }
