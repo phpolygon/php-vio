@@ -1,3 +1,10 @@
+## [2.48.1](https://github.com/phpolygon/php-vio/compare/v2.48.0...v2.48.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **vulkan:** release the buffers of a freed VioMesh ([1352513](https://github.com/phpolygon/php-vio/commit/13525135ba8ae89dae880447def083e63ddcb9cb))
+
 # [2.48.0](https://github.com/phpolygon/php-vio/compare/v2.47.1...v2.48.0) (2026-12-03)
 
 
