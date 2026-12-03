@@ -86,6 +86,7 @@ typedef struct _vio_font_object {
 #endif
     unsigned int gl_generation;   /* OpenGL: context generation that owns the GL names (vio_opengl.c) */
     int                sdf_spread;    /* > 0: the atlas holds signed distance fields with this spread (atlas px) */
+    int                em_size;       /* shaped path: glyphs rasterized per em (font_size px = 1 em), not per pixel height */
     zend_object        std;
 } vio_font_object;
 
