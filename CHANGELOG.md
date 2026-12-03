@@ -1,3 +1,16 @@
+# [2.47.0](https://github.com/phpolygon/php-vio/compare/v2.46.0...v2.47.0) (2026-12-03)
+
+
+### Bug Fixes
+
+* **d3d12:** use CheckFeatureSupport1 wherever the device has it ([78e3a35](https://github.com/phpolygon/php-vio/commit/78e3a35740f9b365553cf2b3a9c6e8b52dcedbde))
+
+
+### Features
+
+* **d3d12:** Agility SDK 1.621 and Shader Model 6.10 ([e9cb2f1](https://github.com/phpolygon/php-vio/commit/e9cb2f14534907e05436854a3f147f8de7198cf7))
+* **d3d12:** depth_only storage targets (VIO_FEATURE_DEPTH_STORAGE) ([3f96505](https://github.com/phpolygon/php-vio/commit/3f9650563d654d078eafb440bae8bdf653ff868e))
+
 # [2.46.0](https://github.com/phpolygon/php-vio/compare/v2.45.4...v2.46.0) (2026-12-03)
 
 
