@@ -91,15 +91,18 @@ static int d3d12_sm_minor(int version)
 }
 
 /* CheckFeatureSupport is deprecated from Agility 1.620 on (debug layer id=989).
- * CheckFeatureSupport1 clamps the answer to the SDK version it is given: passing
- * the active runtime's version keeps the real capabilities. Runtimes without
+ * CheckFeatureSupport1 clamps the answer to the SDK version it is given: the
+ * active Agility runtime's, else the version of the headers vio was built with,
+ * which keeps the real capabilities. A device from vio_adapters() on the OS call
+ * path can share the runtime (and debug layer) of a context, so this does not
+ * depend on how the current context was created. Runtimes without
  * ID3D12Device16 take the old call. */
 static HRESULT d3d12_check_feature(ID3D12Device *dev, D3D12_FEATURE feature, void *data, UINT size)
 {
     ID3D12Device16 *dev16 = NULL;
-    if (vio_d3d12.agility_sdk > 0
-        && SUCCEEDED(ID3D12Device_QueryInterface(dev, &IID_ID3D12Device16, (void **)&dev16)) && dev16) {
-        HRESULT hr = ID3D12Device16_CheckFeatureSupport1(dev16, feature, data, size, (UINT)vio_d3d12.agility_sdk);
+    if (SUCCEEDED(ID3D12Device_QueryInterface(dev, &IID_ID3D12Device16, (void **)&dev16)) && dev16) {
+        UINT version = vio_d3d12.agility_sdk > 0 ? (UINT)vio_d3d12.agility_sdk : (UINT)D3D12_SDK_VERSION;
+        HRESULT hr = ID3D12Device16_CheckFeatureSupport1(dev16, feature, data, size, version);
         ID3D12Device16_Release(dev16);
         return hr;
     }

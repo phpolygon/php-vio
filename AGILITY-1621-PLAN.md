@@ -91,6 +91,15 @@ Draws testen. Neu `VIO_FEATURE_DEPTH_STORAGE` (74):
 - Pipelines bekommen eine PSO-Variante je Tiefenformat; Bundles tragen es in ihrer Signatur.
 - Test 307 (WARP 1.0.23 in der CI mit `VIO_REQUIRE_DEPTH_STORAGE=d3d12`, RTX 2080 lokal).
 
+### Veraltete Feature-Abfrage (id=989)
+
+`d3d12_check_feature` nutzt `CheckFeatureSupport1` jetzt auf jedem Gerät mit `ID3D12Device16`, nicht nur bei
+aktivem Agility-Kontext. Test 290 unter dem Debug-Layer: 26 → 4 Warnungen; gemeldete Flags, Caps und Adapter sind
+auf WARP und RTX mit und ohne Agility unverändert. Geräte ohne `ID3D12Device16` (im Trace vor allem vor dem Kontext,
+vermutlich die Wegwerf-Geräte des Adapter-Scans) gehen weiter über den alten Aufruf; die Herkunft der restlichen 4
+Warnungen ist nicht abschließend geklärt. Zu beobachten: der CI-Job auf dem System-WARP, wo vio nun
+`CheckFeatureSupport1` mit `D3D12_SDK_VERSION` 621 gegen die OS-Runtime ruft (lokal identische Fähigkeiten).
+
 ### Suite nach Phase 3 (2026-12-03)
 
 - WARP 1.0.23, alle D3D12-Features Pflicht (inkl. `VIO_REQUIRE_DEPTH_STORAGE`): **290 PASS / 19 SKIP / 0 FAIL**.
