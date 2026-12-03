@@ -3673,8 +3673,8 @@ int vio_vk_submit_transient(VkCommandBuffer cmd)
  */
 static void *vulkan_create_texture(vio_texture_desc *desc)
 {
-    /* Arrays, block compression and stored chains (Block 10c, vio_vulkan_cube.c). */
-    if (desc && (desc->layers > 1 || desc->mip_levels > 1 || desc->format != 0)) return vio_vk_create_texture_ex(desc);
+    /* Arrays, block compression, stored chains (Block 10c) and sRGB (vio_vulkan_cube.c). */
+    if (desc && (desc->layers > 1 || desc->mip_levels > 1 || desc->format != 0 || desc->srgb)) return vio_vk_create_texture_ex(desc);
     if (!vio_vk.initialized || !vio_vk.device || desc->width <= 0 || desc->height <= 0) {
         return NULL;
     }
@@ -5854,6 +5854,7 @@ static int vulkan_supports_feature(vio_feature feature)
         case VIO_FEATURE_MRT:            return vio_vk3d_available(); /* up to VIO_MAX_COLOR_ATTACHMENTS colour attachments (Block 10b) */
         case VIO_FEATURE_MIPMAP_GEN:     return vio_vk3d_available(); /* vkCmdBlitImage chain (Block 10b) */
         case VIO_FEATURE_TEXTURE_ARRAY:  return vio_vk3d_available(); /* 2D array views, stored chains (Block 10c) */
+        case VIO_FEATURE_TEXTURE_SRGB:   return vio_vk3d_available(); /* _SRGB formats; sampled + linear blit are mandatory for them */
         case VIO_FEATURE_TEXTURE_COMPRESSION_BC: return vio_vk3d_available() && (!vio_vk.device || vio_vk.bc_supported); /* textureCompressionBC */
         case VIO_FEATURE_TEXTURE_COMPRESSION_ASTC: return vio_vk3d_available() && vio_vk.device && vio_vk.astc_supported; /* textureCompressionASTC_LDR */
         case VIO_FEATURE_DEPTH_MIPMAPS: return vio_vk3d_available() && vio_vk.device != VK_NULL_HANDLE;   /* vio_vk_generate_depth_mips (A26) */

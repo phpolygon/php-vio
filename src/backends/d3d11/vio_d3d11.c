@@ -1108,16 +1108,18 @@ static void d3d11_destroy_buffer(void *buffer_ptr)
 
 /* ── Resources: Textures ──────────────────────────────────────────── */
 
-static DXGI_FORMAT d3d11_texfmt(int fmt)
+/* srgb (desc->srgb) picks the _SRGB twin: the sampler linearises and
+ * GenerateMips filters in linear space. */
+static DXGI_FORMAT d3d11_texfmt(int fmt, int srgb)
 {
     switch (fmt) {
-        case VIO_FORMAT_BC1: return DXGI_FORMAT_BC1_UNORM;
-        case VIO_FORMAT_BC3: return DXGI_FORMAT_BC3_UNORM;
+        case VIO_FORMAT_BC1: return srgb ? DXGI_FORMAT_BC1_UNORM_SRGB : DXGI_FORMAT_BC1_UNORM;
+        case VIO_FORMAT_BC3: return srgb ? DXGI_FORMAT_BC3_UNORM_SRGB : DXGI_FORMAT_BC3_UNORM;
         case VIO_FORMAT_BC4: return DXGI_FORMAT_BC4_UNORM;
         case VIO_FORMAT_BC5: return DXGI_FORMAT_BC5_UNORM;
-        case VIO_FORMAT_BC7: return DXGI_FORMAT_BC7_UNORM;
+        case VIO_FORMAT_BC7: return srgb ? DXGI_FORMAT_BC7_UNORM_SRGB : DXGI_FORMAT_BC7_UNORM;
         case VIO_FORMAT_R8:  return DXGI_FORMAT_R8_UNORM;
-        default:             return DXGI_FORMAT_R8G8B8A8_UNORM;
+        default:             return srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
     }
 }
 
@@ -1145,7 +1147,7 @@ static void *d3d11_create_texture_ex(vio_texture_desc *desc)
     td.Height = (UINT)desc->height;
     td.MipLevels = gen ? 0 : (UINT)levels;
     td.ArraySize = (UINT)layers;
-    td.Format = d3d11_texfmt(desc->format);
+    td.Format = d3d11_texfmt(desc->format, desc->srgb);
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -1229,7 +1231,7 @@ static void *d3d11_create_texture(vio_texture_desc *desc)
     td.Height = desc->height;
     td.MipLevels = desc->mipmaps ? 0 : 1;
     td.ArraySize = 1;
-    td.Format = desc->single_channel ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.Format = d3d11_texfmt(desc->single_channel ? VIO_FORMAT_R8 : VIO_FORMAT_RGBA8, desc->srgb);
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -4185,6 +4187,7 @@ static int d3d11_supports_feature(vio_feature feature)
         case VIO_FEATURE_INDIRECT_DRAW:       return 1; /* Draw(Indexed)InstancedIndirect, args buffer with DRAWINDIRECT_ARGS */
         case VIO_FEATURE_TEXTURE_ARRAY:       return 1; /* Texture2D ArraySize > 1 + TEXTURE2DARRAY SRV */
         case VIO_FEATURE_TEXTURE_COMPRESSION_BC: return 1; /* BC1-BC7 are mandatory from feature level 10 */
+        case VIO_FEATURE_TEXTURE_SRGB:        return 1; /* DXGI *_UNORM_SRGB textures + GenerateMips */
         case VIO_FEATURE_DEPTH_MIPMAPS: return 1;   /* d3d11_generate_depth_mips (A26) */
         case VIO_FEATURE_RENDER_TARGET_CUBE:  return 1; /* 6-slice TEXTURECUBE + per-(face,mip) RTVs (GAP-PLAN Phase 2) */
         case VIO_FEATURE_RENDER_TARGET_LAYERED: return 1; /* Texture2D arrays: RTV / DSV per layer, array / cube SRVs */

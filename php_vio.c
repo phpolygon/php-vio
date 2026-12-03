@@ -3070,15 +3070,28 @@ ZEND_FUNCTION(vio_mesh)
         RETURN_FALSE;
     }
 
-    /* Get vertices array */
+    /* 'vertices' is a PHP float array, or a string of packed little-endian
+     * float32 (pack('g*', ...)), interleaved per 'layout'. The string is read
+     * in place: no PHP array and no per-element conversion. */
     zval *vertices_zval = zend_hash_str_find(config_ht, "vertices", sizeof("vertices") - 1);
-    if (!vertices_zval || Z_TYPE_P(vertices_zval) != IS_ARRAY) {
-        php_error_docref(NULL, E_WARNING, "vio_mesh requires 'vertices' array");
+    int raw_vertices = vertices_zval && Z_TYPE_P(vertices_zval) == IS_STRING;
+    if (!vertices_zval || (Z_TYPE_P(vertices_zval) != IS_ARRAY && !raw_vertices)) {
+        php_error_docref(NULL, E_WARNING, "vio_mesh requires 'vertices' as an array or a packed float32 string");
         RETURN_FALSE;
     }
 
-    HashTable *vertices_ht = Z_ARRVAL_P(vertices_zval);
-    int vertex_data_count = zend_hash_num_elements(vertices_ht);
+    HashTable *vertices_ht = raw_vertices ? NULL : Z_ARRVAL_P(vertices_zval);
+    if (raw_vertices && Z_STRLEN_P(vertices_zval) % sizeof(float) != 0) {
+        php_error_docref(NULL, E_WARNING, "vio_mesh: raw 'vertices' string length %zu is not a multiple of 4 (float32)", Z_STRLEN_P(vertices_zval));
+        RETURN_FALSE;
+    }
+    size_t vertex_floats = raw_vertices ? Z_STRLEN_P(vertices_zval) / sizeof(float)
+                                        : (size_t)zend_hash_num_elements(vertices_ht);
+    if (vertex_floats > (size_t)INT_MAX / sizeof(float)) {
+        php_error_docref(NULL, E_WARNING, "vio_mesh: vertex data too large");
+        RETURN_FALSE;
+    }
+    int vertex_data_count = (int)vertex_floats;
 
     if (vertex_data_count == 0) {
         php_error_docref(NULL, E_WARNING, "Vertices array is empty");
@@ -3186,22 +3199,89 @@ ZEND_FUNCTION(vio_mesh)
         }
     }
 
+    if (floats_per_vertex <= 0) {
+        php_error_docref(NULL, E_WARNING, "vio_mesh: 'layout' has no usable vertex attribute");
+        RETURN_FALSE;
+    }
+    if (raw_vertices && vertex_data_count % floats_per_vertex != 0) {
+        php_error_docref(NULL, E_WARNING, "vio_mesh: raw 'vertices' hold %d floats, not a multiple of the layout's %d floats per vertex",
+                         vertex_data_count, floats_per_vertex);
+        RETURN_FALSE;
+    }
     int vertex_count = vertex_data_count / floats_per_vertex;
 
-    /* Convert PHP array to float array */
-    float *data = emalloc(sizeof(float) * vertex_data_count);
-    int i = 0;
+    /* A float array is converted into a temporary; a raw string is used in
+     * place (the backends copy it into GPU memory, nothing keeps the pointer). */
+    float *data;
     zval *val;
-    ZEND_HASH_FOREACH_VAL(vertices_ht, val) {
-        data[i++] = (float)zval_get_double(val);
-    } ZEND_HASH_FOREACH_END();
+    if (raw_vertices) {
+        data = (float *)Z_STRVAL_P(vertices_zval);
+    } else {
+        data = emalloc(sizeof(float) * vertex_data_count);
+        int i = 0;
+        ZEND_HASH_FOREACH_VAL(vertices_ht, val) {
+            data[i++] = (float)zval_get_double(val);
+        } ZEND_HASH_FOREACH_END();
+    }
 
-    /* Get optional indices */
+    /* Optional indices: a PHP int array, or a string of packed little-endian
+     * uint16 / uint32 ('index_type' => VIO_INDEX_UINT16 | VIO_INDEX_UINT32,
+     * default uint32; the bytes are taken as packed). */
     zval *indices_zval = zend_hash_str_find(config_ht, "indices", sizeof("indices") - 1);
     unsigned int *indices = NULL;
     int index_count = 0;
+    const char *raw_index_bytes = NULL;   /* string indices, used in place unless a uint32 copy is needed */
+    int raw_index_width = 0;
 
-    if (indices_zval && Z_TYPE_P(indices_zval) == IS_ARRAY) {
+    if (indices_zval && Z_TYPE_P(indices_zval) == IS_STRING) {
+        zval *width_zval = zend_hash_str_find(config_ht, "index_type", sizeof("index_type") - 1);
+        zend_long width = width_zval ? zval_get_long(width_zval) : 4;
+        const char *problem = NULL;
+        if (width != 2 && width != 4) {
+            problem = "'index_type' of a raw 'indices' string must be VIO_INDEX_UINT16 or VIO_INDEX_UINT32";
+        } else if (Z_STRLEN_P(indices_zval) % (size_t)width != 0) {
+            problem = "raw 'indices' length is not a multiple of the index width";
+        } else if (Z_STRLEN_P(indices_zval) / (size_t)width > (size_t)INT_MAX / 8) {
+            problem = "index data too large";
+        }
+        if (problem) {
+            php_error_docref(NULL, E_WARNING, "vio_mesh: %s", problem);
+            if (!raw_vertices) efree(data);
+            RETURN_FALSE;
+        }
+        raw_index_width = (int)width;
+        index_count = (int)(Z_STRLEN_P(indices_zval) / (size_t)width);
+        raw_index_bytes = Z_STRVAL_P(indices_zval);
+
+        /* Checked once here: an out-of-range index reads past the vertex buffer
+         * on the GPU. Adjacency and ray tracing work on a uint32 copy; widen
+         * only then. */
+        zval *adj_probe = zend_hash_str_find(config_ht, "adjacency", sizeof("adjacency") - 1);
+        int needs_u32 = (adj_probe && zend_is_true(adj_probe))
+            || (floats_per_vertex >= 3 && ctx->backend->supports_feature
+                && (ctx->backend->supports_feature(VIO_FEATURE_RAY_QUERY) || ctx->backend->supports_feature(VIO_FEATURE_RAYTRACING)));
+        if (needs_u32 && index_count > 0) {
+            indices = emalloc(sizeof(unsigned int) * (size_t)index_count);
+        }
+        for (int k = 0; k < index_count; k++) {
+            unsigned int v;
+            if (raw_index_width == 2) {
+                uint16_t narrow;
+                memcpy(&narrow, raw_index_bytes + (size_t)k * 2, 2);
+                v = narrow;
+            } else {
+                memcpy(&v, raw_index_bytes + (size_t)k * 4, 4);
+            }
+            if (v >= (unsigned int)vertex_count) {
+                php_error_docref(NULL, E_WARNING, "vio_mesh: raw index %u at position %d is out of range (%d vertices)", v, k, vertex_count);
+                if (indices) efree(indices);
+                if (!raw_vertices) efree(data);
+                RETURN_FALSE;
+            }
+            if (indices) indices[k] = v;
+        }
+        if (indices) raw_index_bytes = NULL;
+    } else if (indices_zval && Z_TYPE_P(indices_zval) == IS_ARRAY) {
         HashTable *indices_ht = Z_ARRVAL_P(indices_zval);
         index_count = zend_hash_num_elements(indices_ht);
         indices = emalloc(sizeof(unsigned int) * index_count);
@@ -3216,7 +3296,7 @@ ZEND_FUNCTION(vio_mesh)
         unsigned int *adj = vio_mesh_build_adjacency(data, floats_per_vertex, vertex_count, indices, index_count);
         if (!adj) {
             php_error_docref(NULL, E_WARNING, "vio_mesh: 'adjacency' needs a triangle list (3 indices / vertices per triangle, in range)");
-            efree(data);
+            if (!raw_vertices) efree(data);
             if (indices) efree(indices);
             RETURN_FALSE;
         }
@@ -3231,12 +3311,16 @@ ZEND_FUNCTION(vio_mesh)
     int index_bytes = 0;
     uint16_t *indices16 = NULL;
     const void *index_data = indices;
-    if (indices && index_count > 0) {
+    if (raw_index_bytes && index_count > 0) {
+        index_bytes = raw_index_width;   /* a raw string keeps the width it was packed in */
+        index_data = raw_index_bytes;
+    } else if (indices && index_count > 0) {
         index_bytes = 4;
         unsigned int max_index = 0;
         for (int k = 0; k < index_count; k++) if (indices[k] > max_index) max_index = indices[k];
         zval *it = zend_hash_str_find(config_ht, "index_type", sizeof("index_type") - 1);
         int forced = it ? (int)zval_get_long(it) : 0;
+        if (raw_index_width == 4) forced = 4;   /* ... also when it was widened for adjacency / ray tracing */
         if (forced != 4 && max_index < 65536) {
             indices16 = emalloc(sizeof(uint16_t) * index_count);
             for (int k = 0; k < index_count; k++) indices16[k] = (uint16_t)indices[k];
@@ -3323,7 +3407,7 @@ ZEND_FUNCTION(vio_mesh)
         mesh->backend_vb = ctx->backend->create_buffer(&vb_desc);
 
         /* Index buffer */
-        if (indices && index_count > 0) {
+        if (index_data && index_count > 0) {
             vio_buffer_desc ib_desc = {0};
             ib_desc.type = VIO_BUFFER_INDEX;
             ib_desc.data = index_data;
@@ -3332,7 +3416,9 @@ ZEND_FUNCTION(vio_mesh)
         }
     }
 
-    efree(data);
+    if (!raw_vertices) {
+        efree(data);
+    }
     if (indices) {
         efree(indices);
     }
@@ -4978,6 +5064,21 @@ ZEND_FUNCTION(vio_bind_pipeline)
     vio_bind_pipeline_core(ctx, pipe);
 }
 
+/* 'srgb' => true on a texture of `format`: only colour formats have an sRGB
+ * twin, and the backend must wire it (VIO_FEATURE_TEXTURE_SRGB). */
+static int vio_texture_check_srgb(vio_context_object *ctx, int format, const char *fn)
+{
+    if (!vio_texfmt_has_srgb(format)) {
+        php_error_docref(NULL, E_WARNING, "%s: 'srgb' needs RGBA8, BC1, BC3, BC7 or ASTC data (format %d has no sRGB variant)", fn, format);
+        return -1;
+    }
+    if (!ctx->backend->supports_feature || !ctx->backend->supports_feature(VIO_FEATURE_TEXTURE_SRGB)) {
+        php_error_docref(NULL, E_WARNING, "%s: sRGB textures are not supported on backend '%s' (VIO_FEATURE_TEXTURE_SRGB)", fn, ctx->backend->name);
+        return -1;
+    }
+    return 0;
+}
+
 /* GAP-PHASE5 Block 9: texture arrays, block-compressed data and pre-built mip
  * chains take the descriptor path on every backend - OpenGL through
  * upload_texture_ex (writes texture_id), the others through create_texture.
@@ -5005,6 +5106,7 @@ static int vio_texture_create_extended(vio_context_object *ctx, vio_texture_obje
     tex->format     = desc->format;
     tex->channels   = vio_texfmt_channels(desc->format);
     tex->mip_levels = desc->mip_levels > 1 ? desc->mip_levels : 1;
+    tex->srgb       = desc->srgb;
     desc->single_channel = desc->format == VIO_FORMAT_R8;
     if (ctx->backend->upload_texture_ex) {
         if (ctx->backend->upload_texture_ex(tex, desc) != 0) {
@@ -5056,9 +5158,10 @@ ZEND_FUNCTION(vio_texture_ktx2)
         RETURN_FALSE;
     }
     zend_long mip_offset = 0, filter = VIO_FILTER_LINEAR, wrap = VIO_WRAP_REPEAT, anisotropy = 1;
-    int want_mipmaps = 0;
+    int want_mipmaps = 0, want_srgb = 0;
     zval *val;
     if (opts) {
+        if ((val = zend_hash_str_find(opts, "srgb", sizeof("srgb") - 1)) != NULL) want_srgb = zend_is_true(val);
         if ((val = zend_hash_str_find(opts, "mip_offset", sizeof("mip_offset") - 1)) != NULL) mip_offset = zval_get_long(val);
         if ((val = zend_hash_str_find(opts, "filter", sizeof("filter") - 1)) != NULL) filter = zval_get_long(val);
         if ((val = zend_hash_str_find(opts, "wrap", sizeof("wrap") - 1)) != NULL) wrap = zval_get_long(val);
@@ -5067,6 +5170,16 @@ ZEND_FUNCTION(vio_texture_ktx2)
             anisotropy = a < 1 ? 1 : (a > 16 ? 16 : a);
         }
         if ((val = zend_hash_str_find(opts, "mipmaps", sizeof("mipmaps") - 1)) != NULL) want_mipmaps = zend_is_true(val);
+    }
+    /* 'srgb' => true honours an _SRGB container; a UNORM container stays linear. */
+    if (want_srgb && info.srgb) {
+        if (info.faces == 6 || info.depth > 1) {
+            php_error_docref(NULL, E_WARNING, "vio_texture_ktx2: 'srgb' is supported for 2D textures and 2D arrays, not for %s", info.faces == 6 ? "cubemaps" : "3D textures");
+            RETURN_FALSE;
+        }
+        if (vio_texture_check_srgb(ctx, info.vio_format, "vio_texture_ktx2") != 0) {
+            RETURN_FALSE;
+        }
     }
     /* Six faces -> VioCubemap, a depth -> 3D VioTexture (OPEN-ITEMS-PLAN A35), both
      * through the public constructors so every backend path stays the same.
@@ -5151,6 +5264,7 @@ ZEND_FUNCTION(vio_texture_ktx2)
     desc.layers     = info.layers;
     desc.mip_levels = levels;
     desc.mipmaps    = want_mipmaps && levels == 1 && !vio_texfmt_is_compressed(info.vio_format);
+    desc.srgb       = want_srgb && info.srgb;
     int rc = vio_texture_create_extended(ctx, tex, &desc);
     free(data);
     if (rc != 0) {
@@ -5219,6 +5333,21 @@ ZEND_FUNCTION(vio_texture)
         RETURN_FALSE;
     }
     int extended = layers > 1 || mip_levels > 1 || vio_texfmt_is_compressed(tex_format);
+
+    /* 'srgb' => true: the colour channels are sRGB encoded. */
+    int srgb = (val = zend_hash_str_find(config_ht, "srgb", sizeof("srgb") - 1)) != NULL && zend_is_true(val);
+    if (srgb) {
+        zval *st = zend_hash_str_find(config_ht, "storage", sizeof("storage") - 1);
+        if (st && zend_is_true(st)) {
+            php_error_docref(NULL, E_WARNING, "vio_texture: 'srgb' cannot be combined with 'storage' (sRGB formats are not writable images)");
+            zval_ptr_dtor(&tex_zval);
+            RETURN_FALSE;
+        }
+        if (vio_texture_check_srgb(ctx, tex_format, "vio_texture") != 0) {
+            zval_ptr_dtor(&tex_zval);
+            RETURN_FALSE;
+        }
+    }
 
     /* Load from file or raw data */
     zval *file_zval = zend_hash_str_find(config_ht, "file", sizeof("file") - 1);
@@ -5330,12 +5459,15 @@ ZEND_FUNCTION(vio_texture)
         desc.format     = tex_format;
         desc.layers     = layers;
         desc.mip_levels = mip_levels;
+        desc.srgb       = srgb;
         if (vio_texture_create_extended(ctx, tex, &desc) != 0) {
             zval_ptr_dtor(&tex_zval);
             RETURN_FALSE;
         }
     } else if (ctx->backend->upload_texture_2d) {
-        /* OpenGL writes texture_id directly into tex_obj */
+        /* OpenGL writes texture_id directly into tex_obj; anisotropy and srgb
+         * travel on the object. */
+        tex->srgb = srgb;
         ctx->backend->upload_texture_2d(tex, pixels, w, h, channels,
                                         (int)tex->filter, (int)tex->wrap, mipmaps);
     } else if (ctx->backend->create_texture) {
@@ -5350,7 +5482,15 @@ ZEND_FUNCTION(vio_texture)
         desc.anisotropy = tex->anisotropy;
         desc.mipmaps = mipmaps;
         desc.storage = storage;
+        desc.srgb = srgb;
+        tex->srgb = srgb;
         tex->backend_texture = ctx->backend->create_texture(&desc);
+        if (srgb && !tex->backend_texture) {
+            php_error_docref(NULL, E_WARNING, "vio_texture: backend texture creation failed (sRGB, %dx%d)", w, h);
+            if (from_stbi) stbi_image_free(pixels);
+            zval_ptr_dtor(&tex_zval);
+            RETURN_FALSE;
+        }
     }
 
 #ifdef HAVE_METAL
@@ -13914,6 +14054,7 @@ static void vio_register_constants(int module_number)
     REGISTER_LONG_CONSTANT("VIO_FEATURE_EXPLICIT_PRESENT", VIO_FEATURE_EXPLICIT_PRESENT, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_FEATURE_MULTI_WINDOW", VIO_FEATURE_MULTI_WINDOW, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_FEATURE_DEPTH_STORAGE", VIO_FEATURE_DEPTH_STORAGE, CONST_CS | CONST_PERSISTENT);
+    REGISTER_LONG_CONSTANT("VIO_FEATURE_TEXTURE_SRGB", VIO_FEATURE_TEXTURE_SRGB, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_UPSCALER_FSR3", VIO_UPSCALER_FSR3, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_UPSCALER_DLSS", VIO_UPSCALER_DLSS, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_UPSCALER_XESS", VIO_UPSCALER_XESS, CONST_CS | CONST_PERSISTENT);
@@ -14225,6 +14366,7 @@ typedef struct _vio_async_texture_load {
     int            done;
     int            failed;
     int            consumed;   /* poll already produced a result */
+    int            srgb;       /* 'srgb' option, handed on in the poll result */
 } vio_async_texture_load;
 
 #ifdef PHP_WIN32
@@ -14250,13 +14392,20 @@ ZEND_FUNCTION(vio_texture_load_async)
 {
     char *path;
     size_t path_len;
+    HashTable *options = NULL;
 
-    ZEND_PARSE_PARAMETERS_START(1, 1)
+    ZEND_PARSE_PARAMETERS_START(1, 2)
         Z_PARAM_STRING(path, path_len)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_ARRAY_HT(options)
     ZEND_PARSE_PARAMETERS_END();
 
     vio_async_texture_load *load = ecalloc(1, sizeof(vio_async_texture_load));
     load->path = estrndup(path, path_len);
+    if (options) {
+        zval *srgb = zend_hash_str_find(options, "srgb", sizeof("srgb") - 1);
+        load->srgb = srgb && zend_is_true(srgb);
+    }
 
 #ifdef PHP_WIN32
     HANDLE thread = (HANDLE)_beginthreadex(NULL, 0, vio_texture_load_thread, load, 0, NULL);
@@ -14325,6 +14474,8 @@ ZEND_FUNCTION(vio_texture_load_poll)
     add_assoc_long(return_value, "width", load->width);
     add_assoc_long(return_value, "height", load->height);
     add_assoc_stringl(return_value, "data", (char *)load->data, load->width * load->height * 4);
+    /* Only when asked for: the result can be passed to vio_texture() as is. */
+    if (load->srgb) add_assoc_bool(return_value, "srgb", 1);
     stbi_image_free(load->data);
     load->data = NULL;
 }

@@ -4,9 +4,11 @@
  * Reads the subset a GPU texture loader needs: 2D textures and 2D arrays in
  * (and, uncompressed, cubemaps with six faces and 3D textures)
  * R8 / RGBA8 / BC1 / BC3 / BC4 / BC5 / BC7 without supercompression (Basis /
- * zstd payloads are rejected - decode them offline). sRGB variants load as
- * their UNORM twin (the sampler does not linearise). The level index is
- * validated against the payload so a truncated file never reads out of bounds.
+ * zstd payloads are rejected - decode them offline). An sRGB variant reports
+ * its UNORM base format plus `srgb`; vio_texture_ktx2 loads it as plain UNORM
+ * (the sampler does not linearise) unless 'srgb' => true asks to honour it. The
+ * level index is validated against the payload so a truncated file never reads
+ * out of bounds.
  */
 
 #ifndef VIO_KTX2_H
@@ -20,6 +22,7 @@
 typedef struct _vio_ktx2_info {
     uint32_t vk_format;                       /* as stored in the header */
     int      vio_format;                      /* VIO_FORMAT_RGBA8 / R8 / BC* */
+    int      srgb;                            /* 1 => vk_format is an _SRGB format */
     int      width, height;
     int      layers;                          /* 1 for a plain 2D texture */
     int      faces;                           /* 6 for a cubemap, else 1 */

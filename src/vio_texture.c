@@ -26,6 +26,7 @@ static zend_object *vio_texture_create_object(zend_class_entry *ce)
     tex->valid      = 0;
     tex->borrowed   = 0;
     tex->owner      = NULL;
+    tex->srgb       = 0;
     tex->backend    = NULL;
 
     zend_object_std_init(&tex->std, ce);
