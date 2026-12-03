@@ -54,6 +54,7 @@ probe("opengl", [
     VIO_FEATURE_NATIVE_2D_BATCH    => 1,
     VIO_FEATURE_RENDER_TARGET_CUBE => 1,
     VIO_FEATURE_MIPMAP_GEN         => 1,
+    VIO_FEATURE_TEXTURE_SRGB       => 1,   /* GL_SRGB8_ALPHA8 (test 306) */
     VIO_FEATURE_MRT                => 1,
     VIO_FEATURE_RENDER_TARGET_LAYERED => 1,   /* GL_TEXTURE_2D_ARRAY / depth cubemaps (GEOMETRY-STAGES-PLAN 1a) */
     VIO_FEATURE_RENDER_TARGET_DEPTH_SAMPLE => 1,   /* every target's depth is a texture (test 223) */
@@ -81,6 +82,7 @@ probe("null", [
     VIO_FEATURE_INDIRECT_DRAW      => 0,
     VIO_FEATURE_TEXTURE_ARRAY      => 0,
     VIO_FEATURE_TEXTURE_COMPRESSION_BC => 0,
+    VIO_FEATURE_TEXTURE_SRGB       => 0,
     VIO_FEATURE_SHADING_RATE       => 0,
     VIO_FEATURE_RENDER_TARGET_LAYERED => 0,
     VIO_FEATURE_LAYERED_RENDER     => 0,   /* device / extension dependent elsewhere: test 137 is the contract */
@@ -158,6 +160,7 @@ $d3d_common = [
     VIO_FEATURE_INDIRECT_DRAW      => 1,   /* ExecuteIndirect / Draw*Indirect (GAP-PHASE5 8) */
     VIO_FEATURE_TEXTURE_ARRAY      => 1,   /* Texture2D arrays (GAP-PHASE5 9) */
     VIO_FEATURE_TEXTURE_COMPRESSION_BC => 1, /* BC1-BC7 (GAP-PHASE5 9) */
+    VIO_FEATURE_TEXTURE_SRGB       => 1,   /* *_UNORM_SRGB (test 306) */
     VIO_FEATURE_HLSL_STAGE_OVERRIDE => 1, /* 'hlsl' => [stage => src] (GEOMETRY-STAGES-PLAN 3) */
     VIO_FEATURE_RENDER_TARGET_LAYERED => 1, /* RTV / DSV per array slice (GEOMETRY-STAGES-PLAN 1a) */
     VIO_FEATURE_RENDER_TARGET_DEPTH_SAMPLE => 1, /* R24G8 typeless depth + SRV (test 223) */
@@ -209,6 +212,7 @@ probe_fold("vulkan", [
     VIO_FEATURE_MIPMAP_GEN         => 1,
     VIO_FEATURE_TEXTURE_ARRAY      => 1,   /* GAP-PHASE5 10c */
     VIO_FEATURE_TEXTURE_COMPRESSION_BC => 1,   /* textureCompressionBC (every desktop GPU) */
+    VIO_FEATURE_TEXTURE_SRGB       => 1,   /* *_SRGB formats (test 306) */
     VIO_FEATURE_RENDER_TARGET_LAYERED => 1,   /* framebuffer per array layer (GEOMETRY-STAGES-PLAN 1a) */
     VIO_FEATURE_RENDER_TARGET_DEPTH_SAMPLE => 1,   /* SAMPLED depth, DEPTH_STENCIL_READ_ONLY between passes (test 223) */
     VIO_FEATURE_RENDER_TARGET_STORAGE => 1,   /* STORAGE colour images in GENERAL (test 225) */
@@ -243,6 +247,7 @@ if ($mtl) {
        && vio_supports_feature($mtl, VIO_FEATURE_RENDER_TARGET_CUBE) === true
        && vio_supports_feature($mtl, VIO_FEATURE_MIPMAP_GEN) === true
        && vio_supports_feature($mtl, VIO_FEATURE_MRT) === true
+       && vio_supports_feature($mtl, VIO_FEATURE_TEXTURE_SRGB) === true
        && vio_supports_feature($mtl, VIO_FEATURE_STORAGE_IMAGE) === vio_supports_feature($mtl, VIO_FEATURE_COMPUTE)
        /* tessellation = vertex + control kernels, geometry = vertex + geometry kernels
         * (both need SPIRV-Cross like compute) */
