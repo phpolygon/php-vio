@@ -70,6 +70,61 @@ Shader Model 6.10 ist hier nur auf WARP testbar. Microsoft nennt für NVIDIA ein
   variabler groupshared-Speicher (`D3D12_FEATURE_DATA_VARIABLE_GROUPSHARED_LIMITS`). Test 306 prüft sie auf SM 6.10.
 - Nutzung (Hi-Z per Compute, `'storage'` für Depth-only-Targets) erst nach Messung, als eigene Phase.
 
+## Phase 3 – Tiefen-UAVs nutzen (2026-12-03)
+
+### Hi-Z per Compute: gemessen, nicht gebaut
+
+`vio_generate_mipmaps` auf einem `depth_only`-Target (ein Grafik-Pass je Stufe), RTX 2080, `vio_gpu_timestamp`,
+Median aus 179 Frames: **0,041 ms bei 1920×1080, 0,103 ms bei 3840×2160**. Ein Compute-Ersatz bräuchte eine neue API
+zum Binden einzelner Mip-Stufen und könnte höchstens diesen Betrag sparen. Der Grafik-Pfad bleibt.
+
+### `'depth_only' => true, 'storage' => true`
+
+Was vorher fehlte: ein Compute-Kernel konnte Tiefe lesen (als Textur), aber keine schreiben, gegen die spätere
+Draws testen. Neu `VIO_FEATURE_DEPTH_STORAGE` (74):
+
+- UAVs gibt es für D32, nicht für D24S8. Das Target ist deshalb `R32_TYPELESS` (DSV `D32_FLOAT`, SRV/UAV
+  `R32_FLOAT`), **ohne Stencil**; eine Stencil-Pipeline zeichnet ohne Stencil-Test und warnt.
+- Einfach gesampeltes 2D-Target, keine Mips, kein Cube, keine Layer.
+- D3D12 mit `UAVOfDepthStencilSupported` (Agility 1.621). Vulkan nicht: D32 hat auf der RTX 2080 kein
+  `STORAGE_IMAGE`. OpenGL, D3D11, Metal: 0.
+- Pipelines bekommen eine PSO-Variante je Tiefenformat; Bundles tragen es in ihrer Signatur.
+- Test 307 (WARP 1.0.23 in der CI mit `VIO_REQUIRE_DEPTH_STORAGE=d3d12`, RTX 2080 lokal).
+
+### Suite nach Phase 3 (2026-12-03)
+
+- WARP 1.0.23, alle D3D12-Features Pflicht (inkl. `VIO_REQUIRE_DEPTH_STORAGE`): **290 PASS / 19 SKIP / 0 FAIL**.
+- RTX 2080 mit den `VIO_REQUIRE_*`: **289 PASS / 20 SKIP / 0 FAIL** (`263` und `286` bestanden).
+- Debug-Layer (WARP und RTX): neu in der FAIL-Liste ist nur 307 (Startzeilen des Layers; einzeln ohne Meldung).
+  Meldungen: nur noch id=989, 1020 aus `upscaler_create` (Tests 227/228, FidelityFX-Laufzeit) und 4 in 290.
+
+## SPIRV-Cross: Stand zum Retail-DXC (2026-12-03, nichts committet)
+
+Geprüft: DXC 1.10.2611.19 (Release `v1.10.2611`), `dx/linalg.h` aus demselben Tag (liegt weder im NuGet-Paket noch
+im Release-Zip), Agility SDK 1.621.0, WARP 1.0.23 (LinAlg-Tier 1.0). RTX 2080 mit Treiber 621.47: LinAlg-Tier 0.
+
+- Der Draft #2703 lässt sich ohne Konflikt auf `KhronosGroup/main` (`c8eacd0f`, 115 Commits weiter) mergen
+  (`git merge-tree`; auf dem neuen `main` nicht gebaut).
+- Seine Referenzausgaben übersetzen mit dem Preview-DXC 7/7, mit dem Retail-DXC **1/7**.
+- Grund: Das Alignment von `Load` / `Store` auf Puffern ist vom letzten Argument zum Template-Argument geworden
+  (`Load<4>(ssbo, offset, stride, layout)`).
+- Vorschlag: `E:\ClaudeTemp\spirv-cross-2703\retail-linalg.patch` (Worktree `…\port`, detached auf `c0351d6c`):
+  Emitter an zwei Stellen, 6 Referenzdateien. Der gebaute Compiler trifft die 3 neu erzeugten `no-opt`-Referenzen,
+  alle 7 übersetzen mit dem Retail-DXC, die 6 Rechenprüfungen bestehen auf WARP ohne Nacharbeit.
+- `gl_SubgroupID` / `gl_NumSubgroups`: `…\subgroup-id.patch` (Worktree `…\subgroup`, detached auf
+  `KhronosGroup/main`): `GetGroupWaveIndex()` / `GetGroupWaveCount()`, unter 610 ein Fehler; neuer Test mit
+  Referenz. Retail-DXC übersetzt, auf WARP konsistent (Wave-Größe 8, IDs 0–7). **So läuft der Test in der
+  CTest-Suite nicht:** `test_shaders.py` auf `KhronosGroup/main` kennt `.sm610.` nicht (erst #2703 bringt es mit) und
+  übersetzte mit 5.0, wo der Emitter jetzt wirft. Der Patch muss auf #2703 aufsetzen oder die Harness-Änderung
+  selbst mitbringen.
+
+Offene Entscheidungen (Inhaber): Port in #2703 übernehmen (und den Branch dabei auf das neue `main` heben?);
+`gl_SubgroupID` auf #2703 stapeln oder mit eigener Harness-Änderung als
+unabhängigen PR; die Testsuite validiert `sm610` nur mit `dx/linalg.h` neben DXC, das
+Retail nicht ausliefert. Vor jedem Push: die 13 CTest-Suiten mit den im CI gepinnten Werkzeugen (auch
+`reference/opt`) – noch nicht gelaufen. In php-vio folgt erst etwas, wenn SPIRV-Cross das ausliefert:
+`d3d12_hlsl_target()` klemmt heute auf 69.
+
 ## Nicht in diesem Plan
 
 - **Kooperative Matrizen auf D3D12 (LinAlg)** und **`gl_SubgroupID` / `gl_NumSubgroups`** (`GetGroupWaveIndex/Count`):
@@ -82,4 +137,4 @@ Shader Model 6.10 ist hier nur auf WARP testbar. Microsoft nennt für NVIDIA ein
 
 - 0 FAIL auf WARP 1.0.23 und RTX 2080 mit Agility 1.621.0 und auf der System-Runtime; Debug-Layer sauber.
 - Audit-Gates 070, 099, 212, 246, 247 unverändert grün.
-- Neue Tests ab 306 (301–305 sind auf offenen Branches belegt).
+- Neue Tests 306, 307 (301–305 sind auf offenen Branches belegt).

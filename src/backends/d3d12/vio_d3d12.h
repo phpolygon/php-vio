@@ -178,7 +178,7 @@ typedef struct _vio_d3d12_pipeline {
      * from pso_desc (SampleDesc.Count = 1 template) the first time the pipeline
      * is bound while such a target is bound; index = log2(samples). */
     /* ... and per mesh layout (vio_mesh_layout.key, 0 = dense; OPEN-ITEMS-PLAN A31). */
-    struct { DXGI_FORMAT fmt; UINT samples; uint32_t layout; ID3D12PipelineState *pso; } pso_variants[16];
+    struct { DXGI_FORMAT fmt; UINT samples; uint32_t layout; int depth32; ID3D12PipelineState *pso; } pso_variants[16];
     int                      pso_variant_count;
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pso_desc;
     D3D12_INPUT_ELEMENT_DESC *input_elements;  /* owned; referenced by pso_desc */
@@ -605,6 +605,7 @@ typedef struct _vio_d3d12_state {
     int current_has_rtv;  /* 0 = depth-only when offscreen */
     int current_rt_samples; /* sample count of the bound target (1 = swapchain / single-sample) */
     DXGI_FORMAT current_rt_format; /* colour format of the bound target (UNKNOWN = depth-only) */
+    int current_rt_depth32; /* bound target has a D32 float depth buffer ('storage' depth_only), else D24S8 */
     void *current_bound_rt; /* vio_render_target_object* for barrier tracking */
     void *pending_bound_rt; /* vio_render_target_object* requested via vio_bind_render_target
                              * while the command list was closed (before vio_begin); applied

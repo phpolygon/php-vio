@@ -452,6 +452,10 @@ typedef enum _vio_feature {
     /* vio_window(): further windows on the context's device (DESKTOP-APP-PLAN
      * Phase 4); the backend has create_swapchain and the platform has windows. */
     VIO_FEATURE_MULTI_WINDOW = 73,
+    /* 'depth_only' + 'storage' render targets: a D32 float depth buffer (no
+     * stencil) that compute kernels read and write as an r32f storage image.
+     * D3D12 with UAVs of depth/stencil (Agility SDK 1.621, device dependent). */
+    VIO_FEATURE_DEPTH_STORAGE = 74,
 } vio_feature;
 
 /* vio_begin 'present' (set_frame_present): no option = the backend's old rule. */

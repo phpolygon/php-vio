@@ -2510,6 +2510,11 @@ function vio_draw_instanced(VioContext $context, VioMesh $mesh, array|string $ma
  *                                               //   VIO_FEATURE_RENDER_TARGET_STORAGE (D3D12, Vulkan). Dispatch
  *                                               //   async inside the frame or sync outside it. Vulkan stores
  *                                               //   RGBA8 as R8G8B8A8 there (the 2D batch skips such targets).
+ *                                               //   With 'depth_only': the depth buffer itself is the storage
+ *                                               //   image (r32f, read and write), stored as D32 float without
+ *                                               //   stencil; single-sample 2D, no mipmaps. Needs
+ *                                               //   VIO_FEATURE_DEPTH_STORAGE (D3D12 with UAVs of depth,
+ *                                               //   Agility SDK 1.621, device dependent).
  *                      'layers' => int]         // 2..64: 2D array target (colour or depth_only, every layer with its
  *                                               //   own depth; single attachment, single-sampled, no mips). Bind one
  *                                               //   layer with vio_bind_render_target($ctx, $rt, $layer), read it with

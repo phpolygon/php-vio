@@ -58,6 +58,7 @@ probe("opengl", [
     VIO_FEATURE_RENDER_TARGET_LAYERED => 1,   /* GL_TEXTURE_2D_ARRAY / depth cubemaps (GEOMETRY-STAGES-PLAN 1a) */
     VIO_FEATURE_RENDER_TARGET_DEPTH_SAMPLE => 1,   /* every target's depth is a texture (test 223) */
     VIO_FEATURE_RENDER_TARGET_STORAGE => 0,   /* 'storage' targets: D3D12 / Vulkan only (test 225) */
+    VIO_FEATURE_DEPTH_STORAGE      => 0,   /* UAVs of depth: D3D12 devices only (test 307) */
     VIO_FEATURE_UPSCALER_NATIVE    => 0,   /* native upscalers: D3D12 / Vulkan only (test 226) */
     VIO_FEATURE_UPSCALER_PREPARE   => 0,   /* follows them (test 254) */
     VIO_FEATURE_RAYTRACING         => 0,
@@ -104,6 +105,7 @@ probe("null", [
     VIO_FEATURE_WORK_GRAPHS        => 0,
     VIO_FEATURE_RENDER_TARGET_DEPTH_SAMPLE => 0,
     VIO_FEATURE_RENDER_TARGET_STORAGE => 0,
+    VIO_FEATURE_DEPTH_STORAGE      => 0,   /* UAVs of depth: D3D12 devices only (test 307) */
     VIO_FEATURE_UPSCALER_NATIVE    => 0,
     VIO_FEATURE_UPSCALER_PREPARE   => 0,
 ]);
@@ -173,6 +175,7 @@ probe_fold("d3d11", $d3d_common + [
     VIO_FEATURE_RENDER_TARGET_CUBE => 1,   /* GAP-PLAN 2.2 */
     VIO_FEATURE_MIPMAP_GEN         => 1,   /* GenerateMips (GAP-PLAN 2.3) */
     VIO_FEATURE_RENDER_TARGET_STORAGE => 0, /* 'storage' targets: D3D12 / Vulkan only (test 225) */
+    VIO_FEATURE_DEPTH_STORAGE      => 0,   /* UAVs of depth: D3D12 devices only (test 307) */
     VIO_FEATURE_UPSCALER_NATIVE    => 0,   /* native upscalers: D3D12 / Vulkan only (test 226) */
     VIO_FEATURE_UPSCALER_PREPARE   => 0,   /* follows them (test 254) */
 ]);
@@ -209,6 +212,7 @@ probe_fold("vulkan", [
     VIO_FEATURE_RENDER_TARGET_LAYERED => 1,   /* framebuffer per array layer (GEOMETRY-STAGES-PLAN 1a) */
     VIO_FEATURE_RENDER_TARGET_DEPTH_SAMPLE => 1,   /* SAMPLED depth, DEPTH_STENCIL_READ_ONLY between passes (test 223) */
     VIO_FEATURE_RENDER_TARGET_STORAGE => 1,   /* STORAGE colour images in GENERAL (test 225) */
+    VIO_FEATURE_DEPTH_STORAGE      => 0,   /* UAVs of depth: D3D12 devices only (test 307) */
     VIO_FEATURE_INSTANCED_DRAW     => 1,
     VIO_FEATURE_DEPTH_BIAS         => 1,
     /* TESSELLATION / GEOMETRY follow the device features geometryShader /

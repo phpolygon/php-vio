@@ -13907,6 +13907,7 @@ static void vio_register_constants(int module_number)
     REGISTER_LONG_CONSTANT("VIO_FEATURE_UPSCALER_PREPARE", VIO_FEATURE_UPSCALER_PREPARE, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_FEATURE_EXPLICIT_PRESENT", VIO_FEATURE_EXPLICIT_PRESENT, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_FEATURE_MULTI_WINDOW", VIO_FEATURE_MULTI_WINDOW, CONST_CS | CONST_PERSISTENT);
+    REGISTER_LONG_CONSTANT("VIO_FEATURE_DEPTH_STORAGE", VIO_FEATURE_DEPTH_STORAGE, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_UPSCALER_FSR3", VIO_UPSCALER_FSR3, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_UPSCALER_DLSS", VIO_UPSCALER_DLSS, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_UPSCALER_XESS", VIO_UPSCALER_XESS, CONST_CS | CONST_PERSISTENT);
@@ -15281,16 +15282,21 @@ ZEND_FUNCTION(vio_render_target)
     }
 
     /* 'storage' => true: every colour attachment is also a compute storage image
-     * (vio_render_target_texture() + vio_compute_bind_image). Plain single-sample
-     * 2D colour targets; VIO_FEATURE_RENDER_TARGET_STORAGE (D3D12, Vulkan). */
+     * (vio_render_target_texture() + vio_compute_bind_image), on a depth_only
+     * target the depth buffer itself (D32 float, no stencil). Single-sample 2D
+     * targets; VIO_FEATURE_RENDER_TARGET_STORAGE (D3D12, Vulkan) resp.
+     * VIO_FEATURE_DEPTH_STORAGE (D3D12, device dependent). */
     int storage = 0;
     if ((val = zend_hash_str_find(config_ht, "storage", sizeof("storage") - 1)) != NULL && zend_is_true(val)) {
-        if (!ctx->backend->supports_feature || !ctx->backend->supports_feature(VIO_FEATURE_RENDER_TARGET_STORAGE)) {
-            php_error_docref(NULL, E_WARNING, "vio_render_target: 'storage' targets are not supported on backend '%s' (VIO_FEATURE_RENDER_TARGET_STORAGE)", ctx->backend->name);
+        vio_feature need = depth_only ? VIO_FEATURE_DEPTH_STORAGE : VIO_FEATURE_RENDER_TARGET_STORAGE;
+        if (!ctx->backend->supports_feature || !ctx->backend->supports_feature(need)) {
+            php_error_docref(NULL, E_WARNING, "vio_render_target: 'storage' %s targets are not supported on backend '%s' (%s)",
+                depth_only ? "depth_only" : "colour", ctx->backend->name,
+                depth_only ? "VIO_FEATURE_DEPTH_STORAGE" : "VIO_FEATURE_RENDER_TARGET_STORAGE");
             RETURN_FALSE;
         }
-        if (depth_only || is_cube || layers > 1 || samples > 1 || rate_nx > 0) {
-            php_error_docref(NULL, E_WARNING, "vio_render_target: 'storage' needs a single-sample 2D colour target (no depth_only, cube, layers, samples or rate_map)");
+        if (is_cube || layers > 1 || samples > 1 || rate_nx > 0 || (depth_only && mip_levels > 1)) {
+            php_error_docref(NULL, E_WARNING, "vio_render_target: 'storage' needs a single-sample 2D target (no cube, layers, samples, rate_map or depth mipmaps)");
             RETURN_FALSE;
         }
         storage = 1;
@@ -15782,7 +15788,9 @@ ZEND_FUNCTION(vio_render_target_texture)
      * can hold this object past the last PHP reference to the target. */
     tex->owner = &rt->std;
     GC_ADDREF(tex->owner);
-    tex->storage  = rt->storage && !want_depth;   /* vio_compute_bind_image accepts it */
+    /* vio_compute_bind_image accepts it: colour of a 'storage' target, or the
+     * depth of a 'storage' depth_only target. */
+    tex->storage  = rt->storage && (!want_depth || rt->depth_only);
 
 #ifdef HAVE_D3D11
     /* For D3D11: hand out a cached backend-texture wrapper owned by the
@@ -15882,6 +15890,10 @@ ZEND_FUNCTION(vio_render_target_texture)
                  * POINT / BORDER-white; hardware PCF goes through the static
                  * comparison samplers s8+ regardless). */
                 d3d_tex->sampler_index = vio_d3d12_sampler_combo(VIO_FILTER_NEAREST, VIO_WRAP_CLAMP, 1);
+                if (rt->storage && rt->depth_only) {
+                    d3d_tex->rt_owner = rt;
+                    d3d_tex->rt_attachment = -1;   /* the depth buffer */
+                }
                 *cache_slot = d3d_tex;
             } else if (!want_depth && color_srv_gpu) {
                 vio_d3d12_texture *d3d_tex = calloc(1, sizeof(vio_d3d12_texture));
