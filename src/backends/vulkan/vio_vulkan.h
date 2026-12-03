@@ -579,6 +579,7 @@ int vulkan_read_pixels(int width, int height, void *out_rgba);
  * timeline value, which it returns (0 when the submission failed). */
 uint64_t vio_vk_submit(VkCommandBuffer cmd, VkSemaphore wait_bin, VkPipelineStageFlags2 wait_stage, VkSemaphore signal_bin);
 void     vio_vk_wait_value(uint64_t value);   /* host wait until the timeline reaches value */
+int      vio_vk_value_reached(uint64_t value); /* the same as a poll: 1 when it has */
 VkFormat vio_vk_depth_format(void);
 int      vio_vk_begin_transient(VkCommandBuffer *out_cmd);
 int      vio_vk_submit_transient(VkCommandBuffer cmd);
@@ -600,6 +601,7 @@ void    *vulkan_rt_sampling_texture(void *rt, int attachment);
 #define VIO_VK_GRAVE_DESCRIPTOR_POOL 11
 #define VIO_VK_GRAVE_COMMAND_POOL    12
 void vio_vk_defer_destroy(int kind, uint64_t handle, void *allocation);
+void vio_vk_retire(int kind, uint64_t handle, void *allocation);   /* the same, no device drain outside a frame */
 /* synchronization2 (VULKAN-MODERN-PLAN phase 3): the vkCmdPipelineBarrier
  * signature, recorded as vkCmdPipelineBarrier2 (the 1.0 stage / access bits
  * have the same values in the *2 flags). Layout transitions go through
