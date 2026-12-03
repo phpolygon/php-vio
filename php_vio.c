@@ -759,7 +759,7 @@ pick_backend:
         if ((val = zend_hash_str_find(options_ht, "hdr_composite", sizeof("hdr_composite") - 1)) != NULL) {
             ctx->config.hdr_composite = zend_is_true(val) ? 1 : 0;
         }
-        /* D3D12 shader model: 6 => DXC / DXIL (opt-in), 60..69 pins the profile, default FXC 5.1. */
+        /* D3D12 shader model: 6 => DXC / DXIL (opt-in), 60..69 / 610 pins the profile, default FXC 5.1. */
         if ((val = zend_hash_str_find(options_ht, "shader_model", sizeof("shader_model") - 1)) != NULL) {
             ctx->config.shader_model = (int)zval_get_long(val);
         }

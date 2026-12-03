@@ -596,7 +596,7 @@ typedef struct _vio_config {
     /* D3D12 shader model (GAP-PHASE5 Block 7): 6 compiles the SPIRV-Cross HLSL
      * with DXC to DXIL (dxcompiler.dll + dxil.dll must be loadable, the device
      * must report SM 6.0); 0 / 5 / 50..59 = FXC 5.1 as before. The profile is the
-     * highest 6.x both the device and the loaded DXC / dxil.dll accept; 60..69
+     * highest 6.x both the device and the loaded DXC / dxil.dll accept; 60..69 / 610
      * (major * 10 + minor) pins a lower one. 0 falls back to the environment
      * variable VIO_D3D12_SHADER_MODEL (same encoding). dxc_dir
      * optionally names the directory holding the two DLLs. */
@@ -624,7 +624,7 @@ typedef struct _vio_swapchain_info {
     int format;          /* vio_pixel_format-like code of the backbuffer: 0 RGBA8, 8 RGB10A2 */
     int shader_model;    /* D3D: 6 = DXC / DXIL, 5 = FXC; 0 elsewhere (GAP-PHASE5 Block 7) */
     int hdr_composite;   /* 1 = screen draws go through the SDR layer, encoded at vio_end */
-    int shader_model_version; /* compile profile as major * 10 + minor: D3D12 60..69 (DXC) or 51,
+    int shader_model_version; /* compile profile as major * 10 + minor: D3D12 60..69 / 610 (DXC) or 51,
                                * D3D11 50; 0 elsewhere */
     int agility_sdk;     /* D3D12: the Agility SDK version the device runs on, 0 = OS runtime */
 } vio_swapchain_info;

@@ -1,6 +1,6 @@
 DirectX 12 Agility SDK headers, unmodified.
 
-Source:  NuGet package Microsoft.Direct3D.D3D12 1.620.1, build/native/include
+Source:  NuGet package Microsoft.Direct3D.D3D12 1.621.0, build/native/include
 License: MIT (LICENSE.txt, the package's LICENSE-CODE.txt)
 
 Headers only. The runtime (D3D12Core.dll, d3d12SDKLayers.dll) is not part of

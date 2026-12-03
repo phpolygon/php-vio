@@ -73,6 +73,21 @@ static void d3d12_execute_lists(UINT count, ID3D12CommandList *const *lists)
     ID3D12CommandQueue_ExecuteCommandLists(vio_d3d12.cmd_queue, count, lists);
 }
 
+/* Shader Model 6.x versions are major * 10 + minor (60..69); 6.10 is 610, since
+ * 70 would read as 7.0. The numbers stay ordered, so ">= 6x" checks hold.
+ * Encode and decode only through these two. */
+#define VIO_D3D12_SM_MAX_MINOR 10
+
+static int d3d12_sm_encode(int minor)
+{
+    return minor < 10 ? 60 + minor : 600 + minor;
+}
+
+static int d3d12_sm_minor(int version)
+{
+    return version >= 600 ? version - 600 : version - 60;
+}
+
 /* CheckFeatureSupport is deprecated from Agility 1.620 on (debug layer id=989).
  * CheckFeatureSupport1 clamps the answer to the SDK version it is given: passing
  * the active runtime's version keeps the real capabilities. Runtimes without
@@ -1776,6 +1791,17 @@ static int d3d12_init(vio_config *cfg)
         vio_d3d12.dump_file_os = have_df && df.SupportedByOS;
         vio_d3d12.dump_file_tier = have_df ? (int)df.DumpFileDriverTier : 0;
     }
+    /* Agility 1.621: same rule, older runtimes reject the queries. */
+    {
+        D3D12_FEATURE_DATA_UAV_OF_DEPTH_STENCIL ud;
+        memset(&ud, 0, sizeof(ud));
+        vio_d3d12.uav_of_depth = SUCCEEDED(d3d12_check_feature(vio_d3d12.device, D3D12_FEATURE_UAV_OF_DEPTH_STENCIL, &ud, sizeof(ud)))
+            && ud.UAVOfDepthStencilSupported;
+        D3D12_FEATURE_DATA_VARIABLE_GROUPSHARED_LIMITS gs;
+        memset(&gs, 0, sizeof(gs));
+        vio_d3d12.groupshared_limit_cs = SUCCEEDED(d3d12_check_feature(vio_d3d12.device, D3D12_FEATURE_VARIABLE_GROUPSHARED_LIMITS, &gs, sizeof(gs)))
+            ? (int)gs.MaxGroupSharedMemoryPerGroupCS : 0;
+    }
     /* Variable rate shading capability (GAP-PHASE5 Block 12). */
     {
         D3D12_FEATURE_DATA_D3D12_OPTIONS6 o6 = {0};
@@ -1792,8 +1818,8 @@ static int d3d12_init(vio_config *cfg)
     }
 
     vio_hlsl_set_16bit_types(0);   /* FXC / SM < 6.2: min16float as before */
-    /* 6 = highest 6.x; 60..69 (major * 10 + minor) pins the profile, values above
-     * the device / DXC maximum clamp to it. Without the option,
+    /* 6 = highest 6.x; 60..69 (major * 10 + minor) or 610 pins the profile,
+     * values above the device / DXC maximum clamp to it. Without the option,
      * VIO_D3D12_SHADER_MODEL (same encoding) applies. */
     int sm_req = cfg->shader_model;
     if (sm_req == 0) {
@@ -1804,15 +1830,16 @@ static int d3d12_init(vio_config *cfg)
     }
     /* 50..59 = FXC 5.1 explicitly; other values >= 6 (pre-pinning callers passed
      * 6) take DXC, capped at the pinned minor. */
-    int sm_cap_minor = (sm_req >= 60 && sm_req <= 69) ? sm_req - 60 : 9;
+    int sm_cap_minor = ((sm_req >= 60 && sm_req <= 69) || sm_req == 610)
+        ? d3d12_sm_minor(sm_req) : VIO_D3D12_SM_MAX_MINOR;
     if (sm_req >= 6 && !(sm_req >= 50 && sm_req <= 59)) {
         if (cfg->dxc_dir[0]) vio_dxc_set_dir(cfg->dxc_dir);
         /* The runtime rejects HighestShaderModel values it does not know
-         * (E_INVALIDARG), so walk down from 6.9 until it answers; it then
+         * (E_INVALIDARG), so walk down from 6.10 until it answers; it then
          * lowers the value to what the device supports. D3D_SHADER_MODEL
          * values are 0xMm, written as numbers so older SDK headers work. */
         int device_minor = -1;
-        for (int v = 0x69; v >= 0x60 && device_minor < 0; v--) {
+        for (int v = 0x60 + VIO_D3D12_SM_MAX_MINOR; v >= 0x60 && device_minor < 0; v--) {
             D3D12_FEATURE_DATA_SHADER_MODEL sm = { (D3D_SHADER_MODEL)v };
             if (SUCCEEDED(d3d12_check_feature(vio_d3d12.device, D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm)))) {
                 if ((int)sm.HighestShaderModel >= 0x60) device_minor = (int)sm.HighestShaderModel & 0xF;
@@ -1823,7 +1850,7 @@ static int d3d12_init(vio_config *cfg)
         int dxc_minor = (device_minor >= 0 && vio_dxc_available()) ? vio_dxc_highest_minor(device_minor) : -1;
         if (dxc_minor >= 0) {
             vio_d3d12.shader_model = 6;
-            vio_d3d12.shader_model_version = 60 + dxc_minor;
+            vio_d3d12.shader_model_version = d3d12_sm_encode(dxc_minor);
             D3D12_FEATURE_DATA_D3D12_OPTIONS1 o1 = {0};
             if (SUCCEEDED(d3d12_check_feature(vio_d3d12.device, D3D12_FEATURE_D3D12_OPTIONS1, &o1, sizeof(o1))))
                 vio_d3d12.wave_ops = o1.WaveOps ? 1 : 0;
@@ -7085,17 +7112,19 @@ static int d3d12_update_font_atlas(void *font_obj, const unsigned char *r8, int 
 /* ── Shaders ──────────────────────────────────────────────────────── */
 
 /* HLSL target of the SPIRV-Cross transpile: the compile profile, so wave
- * intrinsics (subgroups, SM 6.0+) are emitted when DXC is in use. */
+ * intrinsics (subgroups, SM 6.0+) are emitted when DXC is in use. SPIRV-Cross
+ * has no 6.10 code path, 6.9 HLSL compiles unchanged under *_6_10. */
 static int d3d12_hlsl_target(void)
 {
-    return vio_d3d12.shader_model == 6 ? vio_d3d12.shader_model_version : 51;
+    if (vio_d3d12.shader_model != 6) return 51;
+    return vio_d3d12.shader_model_version > 69 ? 69 : vio_d3d12.shader_model_version;
 }
 
 /* "vs_5_1" -> "vs_6_<minor>" under Shader Model 6, unchanged otherwise. */
 static const char *d3d12_profile(const char *profile, char *buf, size_t n)
 {
     if (vio_d3d12.shader_model != 6 || strlen(profile) < 6) return profile;
-    snprintf(buf, n, "%.2s_%d_%d", profile, vio_d3d12.shader_model_version / 10, vio_d3d12.shader_model_version % 10);
+    snprintf(buf, n, "%.2s_6_%d", profile, d3d12_sm_minor(vio_d3d12.shader_model_version));
     return buf;
 }
 
@@ -7582,11 +7611,11 @@ static int d3d12_describe(vio_backend_description *out)
     }
     snprintf(fl_name, sizeof(fl_name), "fl_%d_%d", (flv >> 12) & 0xF, (flv >> 8) & 0xF);
     int sm_max = 51;
-    for (int v = 0x69; v >= 0x60; v--) {
+    for (int v = 0x60 + VIO_D3D12_SM_MAX_MINOR; v >= 0x60; v--) {
         D3D12_FEATURE_DATA_SHADER_MODEL sm = { (D3D_SHADER_MODEL)v };
         if (SUCCEEDED(d3d12_check_feature(vio_d3d12.device, D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm)))) {
             if ((int)sm.HighestShaderModel >= 0x60)
-                sm_max = ((int)sm.HighestShaderModel >> 4) * 10 + ((int)sm.HighestShaderModel & 0xF);
+                sm_max = d3d12_sm_encode((int)sm.HighestShaderModel & 0xF);
             break;
         }
     }
@@ -7604,6 +7633,11 @@ static int d3d12_describe(vio_backend_description *out)
     out->cap_names[out->cap_count] = "async_commands";   out->cap_values[out->cap_count++] = vio_d3d12.async_commands != 0;
     out->cap_names[out->cap_count] = "fence_barriers";   out->cap_values[out->cap_count++] = vio_d3d12.fence_barriers_tier != 0;
     out->cap_names[out->cap_count] = "dump_file";        out->cap_values[out->cap_count++] = vio_d3d12.dump_file_os;
+    out->cap_names[out->cap_count] = "uav_of_depth";     out->cap_values[out->cap_count++] = vio_d3d12.uav_of_depth;
+    /* More than 32 KiB groupshared needs [GroupSharedLimit], i.e. a 6.10 context. */
+    out->cap_names[out->cap_count] = "variable_groupshared";
+    out->cap_values[out->cap_count++] = vio_d3d12.shader_model == 6 && vio_d3d12.shader_model_version >= 610
+        && vio_d3d12.groupshared_limit_cs > 32768;
     out->vendor_id = vio_d3d12.vendor_id;
     out->driver = vio_d3d12.driver;
     out->vram_bytes = vio_d3d12.vram_bytes;
@@ -9531,7 +9565,7 @@ static void *d3d12_create_rt_pipeline(const vio_rt_pipeline_desc *desc)
     p->callable_count = desc->callable_count;
 
     char profile[16];
-    int minor = vio_d3d12.shader_model_version % 10;
+    int minor = d3d12_sm_minor(vio_d3d12.shader_model_version);
     snprintf(profile, sizeof(profile), "lib_6_%d", minor < 3 ? 3 : minor);
     if (vio_dxc_compile(desc->hlsl, NULL, profile, 0, vio_d3d12.native16, &dxil, &dxil_len, &err) != 0 || !dxil) {
         php_error_docref(NULL, E_WARNING, "D3D12: ray tracing library (%s): %s", profile, err ? err : "compile failed");
@@ -10226,12 +10260,14 @@ static const vio_gpu_mark_result *d3d12_gpu_marks(void)
  * per compile target (51, 60..69). */
 static int d3d12_stage_supported(int stage, const char *profile)
 {
-    static int cache[20][VIO_PROBE_COUNT];
+    static int cache[11 + VIO_D3D12_SM_MAX_MINOR][VIO_PROBE_COUNT];
     static int cache_init = 0;
     if (!cache_init) { memset(cache, 0xFF, sizeof(cache)); cache_init = 1; }   /* -1 = untried */
     if (stage < 0 || stage >= VIO_PROBE_COUNT) return 0;
     int target = d3d12_hlsl_target();
-    int row = target >= 60 && target <= 69 ? target - 50 : 0;   /* 0 = FXC 5.1, 10..19 = SM 6.0..6.9 */
+    /* 0 = FXC 5.1, 10..20 = SM 6.0..6.10: keyed by the compile profile, not the
+     * (clamped) transpile target. */
+    int row = vio_d3d12.shader_model == 6 ? 10 + d3d12_sm_minor(vio_d3d12.shader_model_version) : 0;
     if (cache[row][stage] >= 0) return cache[row][stage];
     int ok = 0;
     if (vio_hlsl_stage_supported(stage)) {

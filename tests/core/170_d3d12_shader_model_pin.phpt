@@ -18,8 +18,9 @@ if ($sm !== 6 && !getenv("VIO_REQUIRE_SM6")) die("skip no Shader Model 6 (DXC)")
 --FILE--
 <?php
 /* OPEN-ITEMS-PLAN A5. 'shader_model' => 6 keeps taking the highest 6.x; a value
- * 60..69 (major * 10 + minor) pins the profile, so a renderer can test the SM 6.0
- * path on a 6.8 device. Values above the maximum clamp to it, 5 / 51 stay FXC. */
+ * 60..69 (major * 10 + minor) or 610 (6.10) pins the profile, so a renderer can
+ * test the SM 6.0 path on a 6.8 device. Values above the maximum clamp to it,
+ * 5 / 51 stay FXC. */
 function make(array $extra): ?VioContext {
     static $dir = null;
     if ($dir === null) {
@@ -39,7 +40,7 @@ vio_destroy($top);
 if ($max < 60) { echo "FAIL: SM 6 unavailable ($max)\n"; exit; }
 
 $ok = true;
-for ($p = 60; $p <= $max; $p++) {
+foreach (array_filter([60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 610], fn($v) => $v <= $max) as $p) {
     $c = make(['shader_model' => $p]);
     $v = ver($c);
     $f16 = vio_supports_feature($c, VIO_FEATURE_SHADER_FLOAT16);
@@ -64,7 +65,7 @@ $o = (8 * 16 + 8) * 4;
 echo "draw at 6.0: ", (ord($px[$o + 1]) > 250 && ord($px[$o]) < 5) ? "OK" : "FAIL", "\n";
 vio_destroy($c);
 
-$c = make(['shader_model' => 99]);
+$c = make(['shader_model' => 999]);
 echo "above max clamps: ", ver($c) === $max ? "OK" : "FAIL " . ver($c), "\n";
 vio_destroy($c);
 foreach ([5, 51] as $p) {

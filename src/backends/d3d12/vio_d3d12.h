@@ -423,7 +423,7 @@ typedef struct _vio_d3d12_state {
     ID3D12RootSignature       *hdr_encode_rs;
     ID3D12PipelineState       *hdr_encode_pso;
     /* Shader model in use (GAP-PHASE5 Block 7): 6 => DXC / DXIL, else FXC 5.1.
-     * shader_model_version is the profile as major * 10 + minor (60..69 with
+     * shader_model_version is the profile as major * 10 + minor (60..69, 610 for 6.10, with
      * DXC: the highest the device and DXC / dxil.dll accept; 51 with FXC) and
      * the SPIRV-Cross HLSL target. wave_ops: OPTIONS1.WaveOps (subgroups). */
     int                        shader_model;
@@ -488,6 +488,9 @@ typedef struct _vio_d3d12_state {
     int                        fence_barriers_tier;
     int                        dump_file_tier;
     int                        dump_file_os;
+    /* Agility 1.621 capabilities, queried at runtime. */
+    int                        uav_of_depth;
+    int                        groupshared_limit_cs;   /* bytes, 0 = query unknown */
     IUnknown                  *agility_config;
     IUnknown                  *agility_factory;
     /* Indirect draws (GAP-PHASE5 Block 8): command signatures for DrawIndexed

@@ -1093,10 +1093,10 @@ jobs:
 
       # SM69-PLAN 0d: the OS WARP of this runner stops at Shader Model 6.2. The
       # Microsoft.Direct3D.WARP NuGet package (1.0.18+) is SM 6.9 on feature
-      # level 12.2 with DXR 1.2: under it, the Agility SDK and DXC 1.9 the whole
+      # level 12.2 with DXR 1.2: under it, the Agility SDK and DXC the whole
       # suite runs with every D3D12 shader feature required (measured locally:
       # 0 failed). Versions are pinned; NTS only (setup-php's php on PATH).
-      - name: Run tests (D3D12 on NuGet WARP + Agility SDK + DXC 1.9)
+      - name: Run tests (D3D12 on NuGet WARP + Agility SDK + DXC 1.10)
         if: matrix.ts == 'nts'
         shell: pwsh
         run: |
@@ -1108,16 +1108,17 @@ jobs:
           $pk = Join-Path $env:RUNNER_TEMP "sm69"
           New-Item -ItemType Directory -Force $pk | Out-Null
           $ProgressPreference = 'SilentlyContinue'
-          Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.21/microsoft.direct3d.warp.1.0.21.nupkg -OutFile "$pk\warp.zip"
-          Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.619.6/microsoft.direct3d.d3d12.1.619.6.nupkg -OutFile "$pk\d3d12.zip"
-          Invoke-WebRequest https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip -OutFile "$pk\dxc.zip"
+          Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg -OutFile "$pk\warp.zip"
+          Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg -OutFile "$pk\d3d12.zip"
+          Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.dxc/1.10.2611.19/microsoft.direct3d.dxc.1.10.2611.19.nupkg -OutFile "$pk\dxc.zip"
           foreach ($n in 'warp', 'd3d12', 'dxc') { Expand-Archive -Force "$pk\$n.zip" "$pk\$n" }
           $env:VIO_D3D_WARP = "$pk\warp\build\native\bin\x64\d3d10warp.dll"
           $env:VIO_D3D12_AGILITY_SDK = "$pk\d3d12\build\native\bin\x64"
-          $env:VIO_DXC_DIR = "$pk\dxc\bin\x64"
-          php -n -d extension_dir="$dllDir" -d extension=php_vio.dll -r '$c = vio_create("d3d12", ["width" => 8, "height" => 8, "headless" => true, "shader_model" => 6]); $i = vio_backend_info($c); $s = vio_swapchain_info($c); printf("D3D12 %s driver %s, SM %d, Agility %d\n", $i["device"], $i["driver"], $i["shading_language_version"], $s["agility_sdk"]); if ($i["shading_language_version"] < 69 || $s["agility_sdk"] < 619) exit(1);'
-          if ($LASTEXITCODE -ne 0) { throw "NuGet WARP / Agility SDK / DXC 1.9 not in effect" }
+          $env:VIO_DXC_DIR = "$pk\dxc\build\native\bin\x64"
+          php -n -d extension_dir="$dllDir" -d extension=php_vio.dll -r '$c = vio_create("d3d12", ["width" => 8, "height" => 8, "headless" => true, "shader_model" => 6]); $i = vio_backend_info($c); $s = vio_swapchain_info($c); printf("D3D12 %s driver %s, SM %d, Agility %d\n", $i["device"], $i["driver"], $i["shading_language_version"], $s["agility_sdk"]); if ($i["shading_language_version"] < 610 || $s["agility_sdk"] < 621) exit(1);'
+          if ($LASTEXITCODE -ne 0) { throw "NuGet WARP / Agility SDK / DXC 1.10 not in effect" }
           $env:VIO_REQUIRE_SM6 = "1"
+          $env:VIO_REQUIRE_SM610 = "1"
           foreach ($f in 'SUBGROUP', 'SUBGROUP_QUAD', 'BARYCENTRICS', 'ATOMIC64', 'SHADER_FLOAT16', 'BASE_VERTEX', 'COMPUTE_DERIVATIVES',
                          'MULTIVIEW', 'MULTIVIEW_STAGES', 'SHADING_RATE_PRIMITIVE', 'SHADING_RATE_IMAGE', 'BINDLESS', 'MESH_SHADER',
                          'RAY_QUERY', 'RAYTRACING', 'SAMPLER_FEEDBACK', 'WORK_GRAPHS', 'LONG_VECTOR', 'SHADER_EXECUTION_REORDER', 'OPACITY_MICROMAP') {
