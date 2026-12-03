@@ -267,7 +267,7 @@ NO_INTERACTION=1 TEST_PHP_EXECUTABLE=$(which php) \
 
 `run-tests.php` is placed in the build directory by `phpize`.
 
-294 PHPT tests, grouped by topic under `tests/` (`core/`, `backends/`, `render3d/`, `render2d/`, `input/`, `window/`, `media/`) — headless rendering with pixel verification, 2D/3D pipelines, shaders, compute, ray tracing, upscaling, audio, input, windows and desktop APIs, and the per-backend capability matrix. `run-tests.php` recurses into the folders; pass a single folder to run one area.
+312 PHPT tests, grouped by topic under `tests/` (`core/`, `backends/`, `render3d/`, `render2d/`, `input/`, `window/`, `media/`) — headless rendering with pixel verification, 2D/3D pipelines, shaders, compute, ray tracing, upscaling, audio, input, windows and desktop APIs, and the per-backend capability matrix. `run-tests.php` recurses into the folders; pass a single folder to run one area.
 
 ## License
 
