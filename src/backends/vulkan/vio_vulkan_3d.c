@@ -290,6 +290,28 @@ static void vk3d_destroy_now(int kind, uint64_t h, void *alloc)
     }
 }
 
+static void vk3d_flush_graves(vk3d_frame *f)
+{
+    for (int i = 0; i < f->grave_count; i++) vk3d_destroy_now(f->graves[i].kind, f->graves[i].handle, f->graves[i].alloc);
+    f->grave_count = 0;
+}
+
+static int vk3d_park(vk3d_frame *f, int kind, uint64_t handle, void *allocation)
+{
+    if (f->grave_count == f->grave_cap) {
+        int cap = f->grave_cap ? f->grave_cap * 2 : 64;
+        vk3d_grave *g = (vk3d_grave *)realloc(f->graves, (size_t)cap * sizeof(vk3d_grave));
+        if (!g) return -1;
+        f->graves = g;
+        f->grave_cap = cap;
+    }
+    f->graves[f->grave_count].kind   = kind;
+    f->graves[f->grave_count].handle = handle;
+    f->graves[f->grave_count].alloc  = allocation;
+    f->grave_count++;
+    return 0;
+}
+
 /* Objects released while a frame is recording may be referenced by that frame's
  * command buffer: park them in the slot being recorded and destroy them when
  * vulkan_begin_frame has waited that slot's fence again. Outside a frame the
@@ -303,23 +325,37 @@ void vio_vk_defer_destroy(int kind, uint64_t handle, void *allocation)
         return;
     }
     vk3d_frame *f = &vk3d.frames[vio_vk.current_frame % VIO_VK_MAX_FRAMES_IN_FLIGHT];
-    if (f->grave_count == f->grave_cap) {
-        int cap = f->grave_cap ? f->grave_cap * 2 : 64;
-        vk3d_grave *g = (vk3d_grave *)realloc(f->graves, (size_t)cap * sizeof(vk3d_grave));
-        if (!g) { vkDeviceWaitIdle(vio_vk.device); vk3d_destroy_now(kind, handle, allocation); return; }
-        f->graves = g;
-        f->grave_cap = cap;
-    }
-    f->graves[f->grave_count].kind   = kind;
-    f->graves[f->grave_count].handle = handle;
-    f->graves[f->grave_count].alloc  = allocation;
-    f->grave_count++;
+    if (vk3d_park(f, kind, handle, allocation) != 0) { vkDeviceWaitIdle(vio_vk.device); vk3d_destroy_now(kind, handle, allocation); }
 }
 
-static void vk3d_flush_graves(vk3d_frame *f)
+/* Like vio_vk_defer_destroy, but without draining the device outside a frame,
+ * for objects that only frame command buffers use asynchronously (every other
+ * submission is waited for) and that are released often - the buffers of
+ * unloaded meshes. Between frames they are parked with the newest frame
+ * submission, whose slot waits for it before it flushes; once that has passed
+ * they and everything parked earlier go at once, so releases without any
+ * further frame do not pile up. */
+void vio_vk_retire(int kind, uint64_t handle, void *allocation)
 {
-    for (int i = 0; i < f->grave_count; i++) vk3d_destroy_now(f->graves[i].kind, f->graves[i].handle, f->graves[i].alloc);
-    f->grave_count = 0;
+    if (!vio_vk.device || !handle) return;
+    if (vio_vk.in_frame || vk3d.shutting_down) {
+        vio_vk_defer_destroy(kind, handle, allocation);
+        return;
+    }
+    int newest = 0;
+    for (int s = 1; s < VIO_VK_MAX_FRAMES_IN_FLIGHT; s++) {
+        if (vio_vk.frames[s].value > vio_vk.frames[newest].value) newest = s;
+    }
+    uint64_t last = vio_vk.frames[newest].value;
+    if (vio_vk_value_reached(last)) {
+        for (int s = 0; s < VIO_VK_MAX_FRAMES_IN_FLIGHT; s++) vk3d_flush_graves(&vk3d.frames[s]);
+        vk3d_destroy_now(kind, handle, allocation);
+        return;
+    }
+    if (vk3d_park(&vk3d.frames[newest], kind, handle, allocation) != 0) {
+        vio_vk_wait_value(last);
+        vk3d_destroy_now(kind, handle, allocation);
+    }
 }
 
 /* ── Frame resources ───────────────────────────────────────────────── */

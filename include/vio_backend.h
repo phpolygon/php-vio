@@ -629,7 +629,9 @@ typedef struct _vio_backend {
 
     /* 1 = the frontend (vio_mesh_free_object) releases a mesh's backend_vb /
      * backend_ib through destroy_buffer when the mesh is freed (backends whose
-     * meshes are plain create_buffer buffers and have no destroy_mesh slot). */
+     * meshes are plain create_buffer buffers and have no destroy_mesh slot).
+     * destroy_buffer must cope with a buffer the open frame or a frame in
+     * flight still reads, and with one that outlived its context. */
     int   release_mesh_buffers;
 } vio_backend;
 

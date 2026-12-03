@@ -1922,6 +1922,17 @@ void vio_vk_wait_value(uint64_t value)
     ((PFN_vkWaitSemaphores)vio_vk.fn_wait_semaphores)(vio_vk.device, &wi, UINT64_MAX);
 }
 
+int vio_vk_value_reached(uint64_t value)
+{
+    if (!value || !vio_vk.timeline || !vio_vk.fn_wait_semaphores) return 1;
+    VkSemaphoreWaitInfo wi = {0};
+    wi.sType          = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+    wi.semaphoreCount = 1;
+    wi.pSemaphores    = &vio_vk.timeline;
+    wi.pValues        = &value;
+    return ((PFN_vkWaitSemaphores)vio_vk.fn_wait_semaphores)(vio_vk.device, &wi, 0) == VK_SUCCESS;
+}
+
 static void destroy_frame_resources(void)
 {
     if (vio_vk.ts_pool) {
@@ -2556,18 +2567,14 @@ static void vulkan_destroy_buffer(void *buf)
     vio_vulkan_compute_buffer *cb = (vio_vulkan_compute_buffer *)buf;
     if (!cb) return;
     vio_vk3d_forget_buffer(cb);
-    if (vio_vk.device && vio_vk.in_frame && cb->buffer) {
-        /* The recording frame may reference it (mesh / storage draws): unlink now,
-         * destroy once this frame slot's fence has passed. */
-        if (cb->prev) cb->prev->next = cb->next;
-        else if (vio_vk.live_compute_buffers == cb) vio_vk.live_compute_buffers = cb->next;
-        if (cb->next) cb->next->prev = cb->prev;
-        vio_vk_defer_destroy(VIO_VK_GRAVE_BUFFER, (uint64_t)cb->buffer, cb->allocation);
+    if (vio_vk.device && cb->buffer) {
+        /* Mesh and storage draws of the recording frame, or of a submitted one
+         * still in flight, may read it: destroyed once that work is done. */
+        vio_vk_retire(VIO_VK_GRAVE_BUFFER, (uint64_t)cb->buffer, cb->allocation);
         cb->buffer = VK_NULL_HANDLE;
         cb->allocation = NULL;
-    } else {
-        vulkan_release_compute_buffer_gpu(cb);
     }
+    vulkan_release_compute_buffer_gpu(cb);   /* unlinks it from the live list */
     free(cb);
 }
 
@@ -5888,6 +5895,7 @@ static const vio_backend vulkan_backend = {
     .create_buffer     = vulkan_create_buffer,
     .update_buffer     = vulkan_update_buffer,
     .destroy_buffer    = vulkan_destroy_buffer,
+    .release_mesh_buffers = 1,
     .create_texture    = vulkan_create_texture,
     .update_texture    = vulkan_update_texture,
     .create_texture_3d = vulkan_create_texture,  /* depth-aware: desc->depth > 0 => 3D */
