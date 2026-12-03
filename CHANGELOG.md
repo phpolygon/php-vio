@@ -1,3 +1,10 @@
+## [2.47.1](https://github.com/phpolygon/php-vio/compare/v2.47.0...v2.47.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **d3d:** release the GPU buffers of a freed VioMesh ([c01fcec](https://github.com/phpolygon/php-vio/commit/c01fcec9467de3691eca3f263db191dcae45d4d7))
+
 # [2.47.0](https://github.com/phpolygon/php-vio/compare/v2.46.0...v2.47.0) (2026-12-03)
 
 
