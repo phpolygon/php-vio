@@ -3757,6 +3757,7 @@ static int metal_upload_levels(id<MTLTexture> tex, const unsigned char *data, in
     NSUInteger levels = tex.mipmapLevelCount;
     if (levels <= 1) return 0;
     if (w >= 8 && h >= 8) return 1;
+    int srgb = tex.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB;   /* average RGB in linear space (untested on Metal) */
     const unsigned char *src = data;
     unsigned char *owned = NULL;
     int sw = w, sh = h;
@@ -3771,8 +3772,9 @@ static int metal_upload_levels(id<MTLTexture> tex, const unsigned char *data, in
             for (int x = 0; x < dw; x++) {
                 size_t a = (size_t)(x * (x1 + 1)) * (size_t)bpp, b = a + (size_t)x1 * (size_t)bpp;
                 for (int c = 0; c < bpp; c++)
-                    dst[((size_t)y * (size_t)dw + (size_t)x) * (size_t)bpp + (size_t)c] =
-                        (unsigned char)((r0[a + c] + r0[b + c] + r1[a + c] + r1[b + c] + 2) / 4);
+                    dst[((size_t)y * (size_t)dw + (size_t)x) * (size_t)bpp + (size_t)c] = (srgb && c < 3)
+                        ? vio_srgb_average4(r0[a + c], r0[b + c], r1[a + c], r1[b + c])
+                        : (unsigned char)((r0[a + c] + r0[b + c] + r1[a + c] + r1[b + c] + 2) / 4);
             }
         }
         if (coverage) metal_replace_coverage(tex, 0, 0, dw, dh, (int)l, dst, (size_t)dw);
@@ -3860,20 +3862,21 @@ static id<MTLSamplerState> metal_texture_cmp_sampler(vio_metal_texture *t)
     return (__bridge id<MTLSamplerState>)t->sampler_cmp;
 }
 
-static MTLPixelFormat metal_texfmt(int fmt)
+/* srgb picks the _sRGB twin (untested on Metal: written without a Mac). */
+static MTLPixelFormat metal_texfmt(int fmt, int srgb)
 {
     switch (fmt) {
-        case VIO_FORMAT_BC1: return MTLPixelFormatBC1_RGBA;
-        case VIO_FORMAT_BC3: return MTLPixelFormatBC3_RGBA;
+        case VIO_FORMAT_BC1: return srgb ? MTLPixelFormatBC1_RGBA_sRGB : MTLPixelFormatBC1_RGBA;
+        case VIO_FORMAT_BC3: return srgb ? MTLPixelFormatBC3_RGBA_sRGB : MTLPixelFormatBC3_RGBA;
         case VIO_FORMAT_BC4: return MTLPixelFormatBC4_RUnorm;
         case VIO_FORMAT_BC5: return MTLPixelFormatBC5_RGUnorm;
-        case VIO_FORMAT_BC7: return MTLPixelFormatBC7_RGBAUnorm;
-        case VIO_FORMAT_ASTC_4x4: return MTLPixelFormatASTC_4x4_LDR;
-        case VIO_FORMAT_ASTC_5x5: return MTLPixelFormatASTC_5x5_LDR;
-        case VIO_FORMAT_ASTC_6x6: return MTLPixelFormatASTC_6x6_LDR;
-        case VIO_FORMAT_ASTC_8x8: return MTLPixelFormatASTC_8x8_LDR;
+        case VIO_FORMAT_BC7: return srgb ? MTLPixelFormatBC7_RGBAUnorm_sRGB : MTLPixelFormatBC7_RGBAUnorm;
+        case VIO_FORMAT_ASTC_4x4: return srgb ? MTLPixelFormatASTC_4x4_sRGB : MTLPixelFormatASTC_4x4_LDR;
+        case VIO_FORMAT_ASTC_5x5: return srgb ? MTLPixelFormatASTC_5x5_sRGB : MTLPixelFormatASTC_5x5_LDR;
+        case VIO_FORMAT_ASTC_6x6: return srgb ? MTLPixelFormatASTC_6x6_sRGB : MTLPixelFormatASTC_6x6_LDR;
+        case VIO_FORMAT_ASTC_8x8: return srgb ? MTLPixelFormatASTC_8x8_sRGB : MTLPixelFormatASTC_8x8_LDR;
         case VIO_FORMAT_R8:  return MTLPixelFormatR8Unorm;
-        default:             return MTLPixelFormatRGBA8Unorm;
+        default:             return srgb ? MTLPixelFormatRGBA8Unorm_sRGB : MTLPixelFormatRGBA8Unorm;
     }
 }
 
@@ -3902,7 +3905,7 @@ static void *metal_create_texture_ex(vio_texture_desc *desc)
     @autoreleasepool {
         MTLTextureDescriptor *td = [[MTLTextureDescriptor alloc] init];
         td.textureType = layers > 1 ? MTLTextureType2DArray : MTLTextureType2D;
-        td.pixelFormat = metal_texfmt(desc->format);
+        td.pixelFormat = metal_texfmt(desc->format, desc->srgb);
         td.width = (NSUInteger)desc->width;
         td.height = (NSUInteger)desc->height;
         td.arrayLength = (NSUInteger)layers;
@@ -3947,7 +3950,7 @@ static void *metal_create_texture(vio_texture_desc *desc)
 
     @autoreleasepool {
         /* R8 coverage atlas sampled as (1,1,1,R), same as vio_metal_create_font_atlas. */
-        MTLPixelFormat fmt = desc->single_channel ? metal_coverage_format() : MTLPixelFormatRGBA8Unorm;
+        MTLPixelFormat fmt = desc->single_channel ? metal_coverage_format() : metal_texfmt(VIO_FORMAT_RGBA8, desc->srgb);
         MTLTextureDescriptor *td = [MTLTextureDescriptor
             texture2DDescriptorWithPixelFormat:fmt
             width:desc->width height:desc->height mipmapped:desc->mipmaps ? YES : NO];
@@ -7665,6 +7668,8 @@ static int metal_supports_feature(vio_feature f)
         return vio_mtl.caps.rasterization_rate_map;
     case VIO_FEATURE_TEXTURE_COMPRESSION_ASTC: /* ASTC LDR on Apple GPUs (Apple2+), not on Intel / AMD Macs */
         return vio_mtl.caps.apple_family >= 2;
+    case VIO_FEATURE_TEXTURE_SRGB: /* _sRGB pixel formats on every GPU (untested on Metal) */
+        return 1;
     case VIO_FEATURE_TEXTURE_COMPRESSION_BC: /* BC1-BC7 pixel formats (macOS) */
         return metal_supports_bc();
     case VIO_FEATURE_STENCIL:

@@ -1426,7 +1426,11 @@ function vio_bind_pipeline(VioContext $context, VioPipeline $pipeline): void {}
  *                        needs VIO_FEATURE_TEXTURE_COMPRESSION_BC),
  *                      'layers' (int > 1: 2D texture array for sampler2DArray; needs VIO_FEATURE_TEXTURE_ARRAY),
  *                      'mip_levels' (int: levels already contained in 'data', level-major with the layers
- *                        consecutive inside a level, images tightly packed - the KTX2 layout)
+ *                        consecutive inside a level, images tightly packed - the KTX2 layout),
+ *                      'srgb' (bool, default false; VIO_FEATURE_TEXTURE_SRGB: the colour channels of the file or
+ *                        data are sRGB encoded - native sRGB format, the sampler returns linear values, alpha
+ *                        stays linear, generated mips are filtered in linear space; vio_texture_update takes
+ *                        sRGB-encoded bytes. RGBA8, BC1, BC3, BC7 and ASTC; not with BC4 / BC5 or 'storage')
  * @return VioTexture|false Texture object or false on failure
  */
 function vio_texture(VioContext $context, array $config): VioTexture|false {}
@@ -1447,13 +1451,16 @@ function vio_texture_3d(VioContext $context, array $config): VioTexture|false {}
 
 /**
  * Create a texture from a KTX2 container held in memory (2D or 2D array; R8, RGBA8,
- * BC1 / BC3 / BC4 / BC5 / BC7; no supercompression - sRGB variants load as UNORM).
- * The stored mip chain is uploaded as-is.
+ * BC1 / BC3 / BC4 / BC5 / BC7 / ASTC; no supercompression). sRGB variants load as
+ * UNORM unless 'srgb' => true. The stored mip chain is uploaded as-is.
  *
  * @param array|null $options 'mip_offset' (int, drop the N largest levels - texture-quality tiers),
  *                            'filter' (default VIO_FILTER_LINEAR), 'wrap' (default VIO_WRAP_REPEAT),
  *                            'anisotropy' (1..16), 'mipmaps' (bool: generate a chain for a
- *                            single-level uncompressed file)
+ *                            single-level uncompressed file), 'srgb' (bool, default false:
+ *                            honour an _SRGB container format with a native sRGB texture,
+ *                            VIO_FEATURE_TEXTURE_SRGB; a UNORM container stays linear;
+ *                            2D textures and arrays only, an sRGB cubemap / 3D file is refused)
  * A cubemap file (faceCount 6) returns a VioCubemap, a 3D file (pixelDepth > 1) a 3D
  * VioTexture - both uncompressed (RGBA8, R8 expands to grey), base = level 'mip_offset';
  * a cube with more levels gets its chain rebuilt.
@@ -2433,15 +2440,17 @@ function vio_plugin_info(string $name): array|false {}
  * Start loading a texture file asynchronously in a background thread.
  *
  * @param string $path Path to the image file
+ * @param array $options 'srgb' (bool): the image is sRGB encoded; the poll result then
+ *                       carries 'srgb' => true, so it can be passed to vio_texture() as is
  * @return resource|false Async load handle or false on failure
  */
-function vio_texture_load_async(string $path): mixed {}
+function vio_texture_load_async(string $path, array $options = []): mixed {}
 
 /**
  * Poll an async texture load for completion.
  *
  * Returns null if still loading, false on failure, or an array with
- * 'width', 'height', and 'data' keys on success.
+ * 'width', 'height', and 'data' keys (plus 'srgb' when requested) on success.
  *
  * @param resource $handle Handle from vio_texture_load_async()
  * @return array|null|false Load result, null if pending, false on failure

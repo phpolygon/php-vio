@@ -456,6 +456,10 @@ typedef enum _vio_feature {
      * stencil) that compute kernels read and write as an r32f storage image.
      * D3D12 with UAVs of depth/stencil (Agility SDK 1.621, device dependent). */
     VIO_FEATURE_DEPTH_STORAGE = 74,
+    /* vio_texture(['srgb' => true]) / vio_texture_ktx2 / vio_texture_load_async:
+     * sRGB-encoded colour data in a native sRGB format, linearised by the
+     * sampler, generated mips filtered in linear space. */
+    VIO_FEATURE_TEXTURE_SRGB = 75,
 } vio_feature;
 
 /* vio_begin 'present' (set_frame_present): no option = the backend's old rule. */
@@ -1018,6 +1022,9 @@ typedef struct _vio_texture_desc {
     int         format;
     int         layers;
     int         mip_levels;
+    /* 1 => the colour channels of `data` are sRGB encoded: the backend takes
+     * the sRGB twin of `format` (RGBA8 / BC1 / BC3 / BC7 / ASTC). 0 = UNORM. */
+    int         srgb;
 } vio_texture_desc;
 
 typedef struct _vio_shader_desc {

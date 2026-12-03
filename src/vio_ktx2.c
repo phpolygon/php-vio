@@ -15,7 +15,20 @@ static const uint8_t vio_ktx2_identifier[12] = {
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | ((uint64_t)rd32(p + 4) << 32); }
 
-/* VkFormat -> vio texture format; -1 when unsupported. sRGB twins map to UNORM. */
+/* The _SRGB VkFormats among those vio_ktx2_format() accepts. */
+static int vio_ktx2_format_is_srgb(uint32_t vk)
+{
+    switch (vk) {
+        case 43:                                      /* R8G8B8A8_SRGB */
+        case 132: case 134: case 138: case 146:       /* BC1_RGB / BC1_RGBA / BC3 / BC7 */
+        case 158: case 162: case 166: case 172:       /* ASTC 4x4 / 5x5 / 6x6 / 8x8 */
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+/* VkFormat -> vio texture format (the UNORM base; see vio_ktx2_format_is_srgb); -1 when unsupported. */
 static int vio_ktx2_format(uint32_t vk)
 {
     switch (vk) {
@@ -99,6 +112,7 @@ int vio_ktx2_parse(const uint8_t *b, size_t len, vio_ktx2_info *out, char *err, 
     out->depth  = depth > 1 ? (int)depth : 1;
     out->vk_format  = vk_format;
     out->vio_format = fmt;
+    out->srgb   = vio_ktx2_format_is_srgb(vk_format);
     out->width  = (int)width;
     out->height = (int)height;
     out->layers = layers;

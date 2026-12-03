@@ -4561,8 +4561,9 @@ static int d3d12_upload_buffer_dedicated(ID3D12Resource *dst, UINT64 offset, con
 }
 
 /* 2x2 box filter of an 8-bit `channels`-per-pixel image (odd sizes clamp the
- * last column / row). Output is max(w/2,1) x max(h/2,1). */
-static void d3d12_box_downsample(const uint8_t *src, int w, int h, int channels, uint8_t *dst)
+ * last column / row). Output is max(w/2,1) x max(h/2,1). srgb: RGB is averaged
+ * in linear space (alpha stays a plain average). */
+static void d3d12_box_downsample(const uint8_t *src, int w, int h, int channels, int srgb, uint8_t *dst)
 {
     int dw = w > 1 ? w / 2 : 1, dh = h > 1 ? h / 2 : 1;
     for (int y = 0; y < dh; y++) {
@@ -4570,9 +4571,11 @@ static void d3d12_box_downsample(const uint8_t *src, int w, int h, int channels,
         for (int x = 0; x < dw; x++) {
             int x0 = x * 2, x1 = (x0 + 1 < w) ? x0 + 1 : x0;
             for (int c = 0; c < channels; c++) {
-                int sum = src[(y0 * w + x0) * channels + c] + src[(y0 * w + x1) * channels + c]
-                        + src[(y1 * w + x0) * channels + c] + src[(y1 * w + x1) * channels + c];
-                dst[(y * dw + x) * channels + c] = (uint8_t)((sum + 2) / 4);
+                uint8_t a = src[(y0 * w + x0) * channels + c], b = src[(y0 * w + x1) * channels + c];
+                uint8_t d = src[(y1 * w + x0) * channels + c], e = src[(y1 * w + x1) * channels + c];
+                dst[(y * dw + x) * channels + c] = (srgb && c < 3)
+                    ? vio_srgb_average4(a, b, d, e)
+                    : (uint8_t)((a + b + d + e + 2) / 4);
             }
         }
     }
@@ -4603,7 +4606,7 @@ static int d3d12_upload_mip_chain(ID3D12Resource *res, const D3D12_RESOURCE_DESC
             int nw = lw > 1 ? lw / 2 : 1, nh = lh > 1 ? lh / 2 : 1;
             generated[l] = (uint8_t *)malloc((size_t)nw * nh * channels);
             if (!generated[l]) { levels = l; break; }
-            d3d12_box_downsample(prev, lw, lh, channels, generated[l]);
+            d3d12_box_downsample(prev, lw, lh, channels, rd->Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, generated[l]);
             prev = generated[l]; lw = nw; lh = nh;
         }
         srcs[l] = prev; pitches[l] = (UINT)lw * channels; rows[l] = (UINT)lh; slices[l] = 1;
@@ -4629,16 +4632,18 @@ static int d3d12_format_supports_uav(DXGI_FORMAT fmt)
            (fs.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) ? 1 : 0;
 }
 
-static DXGI_FORMAT d3d12_texfmt(int fmt)
+/* srgb (desc->srgb) picks the _SRGB twin. Those take no typed UAV stores, so
+ * their mip chains come from the CPU box filter (in linear space). */
+static DXGI_FORMAT d3d12_texfmt(int fmt, int srgb)
 {
     switch (fmt) {
-        case VIO_FORMAT_BC1: return DXGI_FORMAT_BC1_UNORM;
-        case VIO_FORMAT_BC3: return DXGI_FORMAT_BC3_UNORM;
+        case VIO_FORMAT_BC1: return srgb ? DXGI_FORMAT_BC1_UNORM_SRGB : DXGI_FORMAT_BC1_UNORM;
+        case VIO_FORMAT_BC3: return srgb ? DXGI_FORMAT_BC3_UNORM_SRGB : DXGI_FORMAT_BC3_UNORM;
         case VIO_FORMAT_BC4: return DXGI_FORMAT_BC4_UNORM;
         case VIO_FORMAT_BC5: return DXGI_FORMAT_BC5_UNORM;
-        case VIO_FORMAT_BC7: return DXGI_FORMAT_BC7_UNORM;
+        case VIO_FORMAT_BC7: return srgb ? DXGI_FORMAT_BC7_UNORM_SRGB : DXGI_FORMAT_BC7_UNORM;
         case VIO_FORMAT_R8:  return DXGI_FORMAT_R8_UNORM;
-        default:             return DXGI_FORMAT_R8G8B8A8_UNORM;
+        default:             return srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
     }
 }
 
@@ -4678,7 +4683,7 @@ static void *d3d12_create_texture_ex(vio_texture_desc *desc)
     res_desc.Height = (UINT)desc->height;
     res_desc.DepthOrArraySize = (UINT16)layers;
     res_desc.MipLevels = (UINT16)mips;
-    res_desc.Format = d3d12_texfmt(desc->format);
+    res_desc.Format = d3d12_texfmt(desc->format, desc->srgb);
     res_desc.SampleDesc.Count = 1;
     res_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     if (!compressed && mips > 1 && d3d12_format_supports_uav(res_desc.Format)) res_desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -4788,7 +4793,7 @@ static void *d3d12_create_texture(vio_texture_desc *desc)
     res_desc.Height = desc->height;
     res_desc.DepthOrArraySize = 1;
     res_desc.MipLevels = (UINT16)tex->mip_levels;
-    res_desc.Format = desc->single_channel ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+    res_desc.Format = d3d12_texfmt(desc->single_channel ? VIO_FORMAT_R8 : VIO_FORMAT_RGBA8, desc->srgb);
     res_desc.SampleDesc.Count = 1;
     res_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     if (desc->storage) res_desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -6414,7 +6419,7 @@ static int d3d12_generate_mips_cpu(ID3D12Resource *res, int slices, int levels, 
             int nw = lw > 1 ? lw / 2 : 1, nh = lh > 1 ? lh / 2 : 1;
             gen[l] = (uint8_t *)malloc((size_t)nw * nh * channels);
             if (!gen[l]) break;
-            d3d12_box_downsample(prev, lw, lh, channels, gen[l]);
+            d3d12_box_downsample(prev, lw, lh, channels, rd.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, gen[l]);
             prev = gen[l]; lw = nw; lh = nh;
             srcs[count] = gen[l]; pitches[count] = (UINT)lw * channels; rows[count] = (UINT)lh; slcs[count] = 1;
             count++;
@@ -10417,6 +10422,7 @@ static int d3d12_supports_feature(vio_feature feature)
         case VIO_FEATURE_INDIRECT_DRAW:       return 1; /* ExecuteIndirect with DrawIndexed / Draw signatures */
         case VIO_FEATURE_TEXTURE_ARRAY:       return 1; /* DepthOrArraySize > 1 + TEXTURE2DARRAY SRV */
         case VIO_FEATURE_TEXTURE_COMPRESSION_BC: return 1; /* BC1-BC7 mandatory on every D3D12 device */
+        case VIO_FEATURE_TEXTURE_SRGB: return 1;    /* DXGI *_UNORM_SRGB textures, mips box-filtered in linear space */
         case VIO_FEATURE_DEPTH_MIPMAPS: return 1;   /* d3d12_generate_depth_mips (A26) */
         /* SM 6.9 vector<T, N> (N <= 1024) through the compute 'hlsl' override */
         case VIO_FEATURE_LONG_VECTOR: return vio_d3d12.shader_model == 6 && vio_d3d12.shader_model_version >= 69;

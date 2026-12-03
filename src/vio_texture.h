@@ -33,6 +33,7 @@ typedef struct _vio_texture_object {
     int          is_array;      /* 1 => GL_TEXTURE_2D_ARRAY target (OpenGL bind path) */
     int          format;        /* VIO_FORMAT_RGBA8 / R8 / BC* the data was uploaded as */
     int          mip_levels;    /* levels uploaded explicitly (1 = base only / driver-generated) */
+    int          srgb;          /* 1 => sRGB format ('srgb' => true), linearised by the sampler */
     const struct _vio_backend *backend;
     unsigned int gl_generation;   /* OpenGL: context generation that owns the GL names (vio_opengl.c) */
     /* Sampler feedback from GLSL (A15): the map, a storage buffer of

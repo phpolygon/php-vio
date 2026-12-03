@@ -5064,6 +5064,21 @@ ZEND_FUNCTION(vio_bind_pipeline)
     vio_bind_pipeline_core(ctx, pipe);
 }
 
+/* 'srgb' => true on a texture of `format`: only colour formats have an sRGB
+ * twin, and the backend must wire it (VIO_FEATURE_TEXTURE_SRGB). */
+static int vio_texture_check_srgb(vio_context_object *ctx, int format, const char *fn)
+{
+    if (!vio_texfmt_has_srgb(format)) {
+        php_error_docref(NULL, E_WARNING, "%s: 'srgb' needs RGBA8, BC1, BC3, BC7 or ASTC data (format %d has no sRGB variant)", fn, format);
+        return -1;
+    }
+    if (!ctx->backend->supports_feature || !ctx->backend->supports_feature(VIO_FEATURE_TEXTURE_SRGB)) {
+        php_error_docref(NULL, E_WARNING, "%s: sRGB textures are not supported on backend '%s' (VIO_FEATURE_TEXTURE_SRGB)", fn, ctx->backend->name);
+        return -1;
+    }
+    return 0;
+}
+
 /* GAP-PHASE5 Block 9: texture arrays, block-compressed data and pre-built mip
  * chains take the descriptor path on every backend - OpenGL through
  * upload_texture_ex (writes texture_id), the others through create_texture.
@@ -5091,6 +5106,7 @@ static int vio_texture_create_extended(vio_context_object *ctx, vio_texture_obje
     tex->format     = desc->format;
     tex->channels   = vio_texfmt_channels(desc->format);
     tex->mip_levels = desc->mip_levels > 1 ? desc->mip_levels : 1;
+    tex->srgb       = desc->srgb;
     desc->single_channel = desc->format == VIO_FORMAT_R8;
     if (ctx->backend->upload_texture_ex) {
         if (ctx->backend->upload_texture_ex(tex, desc) != 0) {
@@ -5142,9 +5158,10 @@ ZEND_FUNCTION(vio_texture_ktx2)
         RETURN_FALSE;
     }
     zend_long mip_offset = 0, filter = VIO_FILTER_LINEAR, wrap = VIO_WRAP_REPEAT, anisotropy = 1;
-    int want_mipmaps = 0;
+    int want_mipmaps = 0, want_srgb = 0;
     zval *val;
     if (opts) {
+        if ((val = zend_hash_str_find(opts, "srgb", sizeof("srgb") - 1)) != NULL) want_srgb = zend_is_true(val);
         if ((val = zend_hash_str_find(opts, "mip_offset", sizeof("mip_offset") - 1)) != NULL) mip_offset = zval_get_long(val);
         if ((val = zend_hash_str_find(opts, "filter", sizeof("filter") - 1)) != NULL) filter = zval_get_long(val);
         if ((val = zend_hash_str_find(opts, "wrap", sizeof("wrap") - 1)) != NULL) wrap = zval_get_long(val);
@@ -5153,6 +5170,16 @@ ZEND_FUNCTION(vio_texture_ktx2)
             anisotropy = a < 1 ? 1 : (a > 16 ? 16 : a);
         }
         if ((val = zend_hash_str_find(opts, "mipmaps", sizeof("mipmaps") - 1)) != NULL) want_mipmaps = zend_is_true(val);
+    }
+    /* 'srgb' => true honours an _SRGB container; a UNORM container stays linear. */
+    if (want_srgb && info.srgb) {
+        if (info.faces == 6 || info.depth > 1) {
+            php_error_docref(NULL, E_WARNING, "vio_texture_ktx2: 'srgb' is supported for 2D textures and 2D arrays, not for %s", info.faces == 6 ? "cubemaps" : "3D textures");
+            RETURN_FALSE;
+        }
+        if (vio_texture_check_srgb(ctx, info.vio_format, "vio_texture_ktx2") != 0) {
+            RETURN_FALSE;
+        }
     }
     /* Six faces -> VioCubemap, a depth -> 3D VioTexture (OPEN-ITEMS-PLAN A35), both
      * through the public constructors so every backend path stays the same.
@@ -5237,6 +5264,7 @@ ZEND_FUNCTION(vio_texture_ktx2)
     desc.layers     = info.layers;
     desc.mip_levels = levels;
     desc.mipmaps    = want_mipmaps && levels == 1 && !vio_texfmt_is_compressed(info.vio_format);
+    desc.srgb       = want_srgb && info.srgb;
     int rc = vio_texture_create_extended(ctx, tex, &desc);
     free(data);
     if (rc != 0) {
@@ -5305,6 +5333,21 @@ ZEND_FUNCTION(vio_texture)
         RETURN_FALSE;
     }
     int extended = layers > 1 || mip_levels > 1 || vio_texfmt_is_compressed(tex_format);
+
+    /* 'srgb' => true: the colour channels are sRGB encoded. */
+    int srgb = (val = zend_hash_str_find(config_ht, "srgb", sizeof("srgb") - 1)) != NULL && zend_is_true(val);
+    if (srgb) {
+        zval *st = zend_hash_str_find(config_ht, "storage", sizeof("storage") - 1);
+        if (st && zend_is_true(st)) {
+            php_error_docref(NULL, E_WARNING, "vio_texture: 'srgb' cannot be combined with 'storage' (sRGB formats are not writable images)");
+            zval_ptr_dtor(&tex_zval);
+            RETURN_FALSE;
+        }
+        if (vio_texture_check_srgb(ctx, tex_format, "vio_texture") != 0) {
+            zval_ptr_dtor(&tex_zval);
+            RETURN_FALSE;
+        }
+    }
 
     /* Load from file or raw data */
     zval *file_zval = zend_hash_str_find(config_ht, "file", sizeof("file") - 1);
@@ -5416,12 +5459,15 @@ ZEND_FUNCTION(vio_texture)
         desc.format     = tex_format;
         desc.layers     = layers;
         desc.mip_levels = mip_levels;
+        desc.srgb       = srgb;
         if (vio_texture_create_extended(ctx, tex, &desc) != 0) {
             zval_ptr_dtor(&tex_zval);
             RETURN_FALSE;
         }
     } else if (ctx->backend->upload_texture_2d) {
-        /* OpenGL writes texture_id directly into tex_obj */
+        /* OpenGL writes texture_id directly into tex_obj; anisotropy and srgb
+         * travel on the object. */
+        tex->srgb = srgb;
         ctx->backend->upload_texture_2d(tex, pixels, w, h, channels,
                                         (int)tex->filter, (int)tex->wrap, mipmaps);
     } else if (ctx->backend->create_texture) {
@@ -5436,7 +5482,15 @@ ZEND_FUNCTION(vio_texture)
         desc.anisotropy = tex->anisotropy;
         desc.mipmaps = mipmaps;
         desc.storage = storage;
+        desc.srgb = srgb;
+        tex->srgb = srgb;
         tex->backend_texture = ctx->backend->create_texture(&desc);
+        if (srgb && !tex->backend_texture) {
+            php_error_docref(NULL, E_WARNING, "vio_texture: backend texture creation failed (sRGB, %dx%d)", w, h);
+            if (from_stbi) stbi_image_free(pixels);
+            zval_ptr_dtor(&tex_zval);
+            RETURN_FALSE;
+        }
     }
 
 #ifdef HAVE_METAL
@@ -14000,6 +14054,7 @@ static void vio_register_constants(int module_number)
     REGISTER_LONG_CONSTANT("VIO_FEATURE_EXPLICIT_PRESENT", VIO_FEATURE_EXPLICIT_PRESENT, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_FEATURE_MULTI_WINDOW", VIO_FEATURE_MULTI_WINDOW, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_FEATURE_DEPTH_STORAGE", VIO_FEATURE_DEPTH_STORAGE, CONST_CS | CONST_PERSISTENT);
+    REGISTER_LONG_CONSTANT("VIO_FEATURE_TEXTURE_SRGB", VIO_FEATURE_TEXTURE_SRGB, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_UPSCALER_FSR3", VIO_UPSCALER_FSR3, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_UPSCALER_DLSS", VIO_UPSCALER_DLSS, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_UPSCALER_XESS", VIO_UPSCALER_XESS, CONST_CS | CONST_PERSISTENT);
@@ -14311,6 +14366,7 @@ typedef struct _vio_async_texture_load {
     int            done;
     int            failed;
     int            consumed;   /* poll already produced a result */
+    int            srgb;       /* 'srgb' option, handed on in the poll result */
 } vio_async_texture_load;
 
 #ifdef PHP_WIN32
@@ -14336,13 +14392,20 @@ ZEND_FUNCTION(vio_texture_load_async)
 {
     char *path;
     size_t path_len;
+    HashTable *options = NULL;
 
-    ZEND_PARSE_PARAMETERS_START(1, 1)
+    ZEND_PARSE_PARAMETERS_START(1, 2)
         Z_PARAM_STRING(path, path_len)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_ARRAY_HT(options)
     ZEND_PARSE_PARAMETERS_END();
 
     vio_async_texture_load *load = ecalloc(1, sizeof(vio_async_texture_load));
     load->path = estrndup(path, path_len);
+    if (options) {
+        zval *srgb = zend_hash_str_find(options, "srgb", sizeof("srgb") - 1);
+        load->srgb = srgb && zend_is_true(srgb);
+    }
 
 #ifdef PHP_WIN32
     HANDLE thread = (HANDLE)_beginthreadex(NULL, 0, vio_texture_load_thread, load, 0, NULL);
@@ -14411,6 +14474,8 @@ ZEND_FUNCTION(vio_texture_load_poll)
     add_assoc_long(return_value, "width", load->width);
     add_assoc_long(return_value, "height", load->height);
     add_assoc_stringl(return_value, "data", (char *)load->data, load->width * load->height * 4);
+    /* Only when asked for: the result can be passed to vio_texture() as is. */
+    if (load->srgb) add_assoc_bool(return_value, "srgb", 1);
     stbi_image_free(load->data);
     load->data = NULL;
 }

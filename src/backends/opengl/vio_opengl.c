@@ -2880,20 +2880,22 @@ static int gl_has_ext(const char *name);   /* defined with the caps setup below 
 #define GL_COMPRESSED_RGBA_S3TC_DXT5_EXT 0x83F3
 #endif
 
-static GLenum opengl_texfmt_internal(int fmt)
+/* srgb picks the sRGB twin (numeric values: the compressed sRGB enums are
+ * extension tokens the core-profile glad does not declare). */
+static GLenum opengl_texfmt_internal(int fmt, int srgb)
 {
     switch (fmt) {
-        case VIO_FORMAT_BC1: return GL_COMPRESSED_RGBA_S3TC_DXT1_EXT;
-        case VIO_FORMAT_BC3: return GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
+        case VIO_FORMAT_BC1: return srgb ? 0x8C4D /* GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT */ : GL_COMPRESSED_RGBA_S3TC_DXT1_EXT;
+        case VIO_FORMAT_BC3: return srgb ? 0x8C4F /* GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT */ : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
         case VIO_FORMAT_BC4: return GL_COMPRESSED_RED_RGTC1;
         case VIO_FORMAT_BC5: return GL_COMPRESSED_RG_RGTC2;
-        case VIO_FORMAT_BC7: return GL_COMPRESSED_RGBA_BPTC_UNORM;
-        case VIO_FORMAT_ASTC_4x4: return 0x93B0;   /* GL_COMPRESSED_RGBA_ASTC_4x4_KHR */
-        case VIO_FORMAT_ASTC_5x5: return 0x93B2;
-        case VIO_FORMAT_ASTC_6x6: return 0x93B4;
-        case VIO_FORMAT_ASTC_8x8: return 0x93B7;
+        case VIO_FORMAT_BC7: return srgb ? 0x8E8D /* GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM */ : GL_COMPRESSED_RGBA_BPTC_UNORM;
+        case VIO_FORMAT_ASTC_4x4: return srgb ? 0x93D0 /* GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR */ : 0x93B0 /* GL_COMPRESSED_RGBA_ASTC_4x4_KHR */;
+        case VIO_FORMAT_ASTC_5x5: return srgb ? 0x93D2 : 0x93B2;
+        case VIO_FORMAT_ASTC_6x6: return srgb ? 0x93D4 : 0x93B4;
+        case VIO_FORMAT_ASTC_8x8: return srgb ? 0x93D7 : 0x93B7;
         case VIO_FORMAT_R8:  return GL_R8;
-        default:             return GL_RGBA8;
+        default:             return srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8;
     }
 }
 
@@ -2920,10 +2922,13 @@ static int opengl_upload_texture_ex(void *tex_obj, vio_texture_desc *desc)
     if (!vio_gl.initialized || !desc || !desc->data) return -1;
     int compressed = vio_texfmt_is_compressed(desc->format);
     if (!opengl_has_texfmt(desc->format)) return -1;
+    /* The sRGB S3TC formats come from a second extension. */
+    if (desc->srgb && (desc->format == VIO_FORMAT_BC1 || desc->format == VIO_FORMAT_BC3) &&
+        !gl_has_ext("GL_EXT_texture_sRGB") && !gl_has_ext("GL_EXT_texture_compression_s3tc_srgb")) return -1;
     int layers = desc->layers > 1 ? desc->layers : 1;
     int levels = desc->mip_levels > 1 ? desc->mip_levels : 1;
     GLenum target = layers > 1 ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D;
-    GLenum internal = opengl_texfmt_internal(desc->format);
+    GLenum internal = opengl_texfmt_internal(desc->format, desc->srgb);
     GLenum ext_fmt = desc->format == VIO_FORMAT_R8 ? GL_RED : GL_RGBA;
     int mip = levels > 1 || (desc->mipmaps && !compressed);
 
@@ -3022,7 +3027,7 @@ static int opengl_upload_texture_2d(void *tex_obj,
 
     /* Sized internal format: image load/store (storage images) rejects the
      * unsized GL_RGBA; RGBA8 is what every backend stores anyway. */
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    glTexImage2D(GL_TEXTURE_2D, 0, tex->srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 
     if (mipmaps) {
         glGenerateMipmap(GL_TEXTURE_2D);
@@ -3510,6 +3515,7 @@ static int opengl_supports_feature(vio_feature feature)
                                                 (gl_ge(4, 1) || gl_has_ext("GL_ARB_viewport_array"));
         case VIO_FEATURE_TEXTURE_COMPRESSION_ASTC: return vio_gl.initialized && opengl_has_texfmt(VIO_FORMAT_ASTC_4x4);
         case VIO_FEATURE_DEPTH_MIPMAPS: return vio_gl.initialized;   /* gl_generate_depth_mips (A26) */
+        case VIO_FEATURE_TEXTURE_SRGB:  return vio_gl.initialized;   /* GL_SRGB8_ALPHA8, core since 2.1 */
         case VIO_FEATURE_TEXTURE_COMPRESSION_BC:                                          /* S3TC ext (BC1/BC3) + core RGTC; BC7 needs BPTC / 4.2 */
             return vio_gl.initialized && gl_has_ext("GL_EXT_texture_compression_s3tc");
         case VIO_FEATURE_CUBEMAP:        return 1;

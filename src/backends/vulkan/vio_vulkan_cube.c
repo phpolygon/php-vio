@@ -260,20 +260,22 @@ void vio_vk_bind_cubemap(void *cm_obj, int slot)
     if (cm && cm->vulkan_texture) vio_vk3d_bind_texture(cm->vulkan_texture, slot);
 }
 
-static VkFormat vkc_tex_format(int f)
+/* srgb picks the _SRGB twin: the sampler linearises, and the mip blits filter
+ * in linear space (vkCmdBlitImage converts on both ends). */
+static VkFormat vkc_tex_format(int f, int srgb)
 {
     switch (f) {
         case VIO_FORMAT_R8:  return VK_FORMAT_R8_UNORM;
-        case VIO_FORMAT_BC1: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
-        case VIO_FORMAT_BC3: return VK_FORMAT_BC3_UNORM_BLOCK;
+        case VIO_FORMAT_BC1: return srgb ? VK_FORMAT_BC1_RGBA_SRGB_BLOCK : VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+        case VIO_FORMAT_BC3: return srgb ? VK_FORMAT_BC3_SRGB_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
         case VIO_FORMAT_BC4: return VK_FORMAT_BC4_UNORM_BLOCK;
         case VIO_FORMAT_BC5: return VK_FORMAT_BC5_UNORM_BLOCK;
-        case VIO_FORMAT_BC7: return VK_FORMAT_BC7_UNORM_BLOCK;
-        case VIO_FORMAT_ASTC_4x4: return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
-        case VIO_FORMAT_ASTC_5x5: return VK_FORMAT_ASTC_5x5_UNORM_BLOCK;
-        case VIO_FORMAT_ASTC_6x6: return VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
-        case VIO_FORMAT_ASTC_8x8: return VK_FORMAT_ASTC_8x8_UNORM_BLOCK;
-        case VIO_FORMAT_RGBA8: return VK_FORMAT_R8G8B8A8_UNORM;
+        case VIO_FORMAT_BC7: return srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK;
+        case VIO_FORMAT_ASTC_4x4: return srgb ? VK_FORMAT_ASTC_4x4_SRGB_BLOCK : VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+        case VIO_FORMAT_ASTC_5x5: return srgb ? VK_FORMAT_ASTC_5x5_SRGB_BLOCK : VK_FORMAT_ASTC_5x5_UNORM_BLOCK;
+        case VIO_FORMAT_ASTC_6x6: return srgb ? VK_FORMAT_ASTC_6x6_SRGB_BLOCK : VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
+        case VIO_FORMAT_ASTC_8x8: return srgb ? VK_FORMAT_ASTC_8x8_SRGB_BLOCK : VK_FORMAT_ASTC_8x8_UNORM_BLOCK;
+        case VIO_FORMAT_RGBA8: return srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
         default: return VK_FORMAT_UNDEFINED;
     }
 }
@@ -282,7 +284,7 @@ void *vio_vk_create_texture_ex(vio_texture_desc *desc)
 {
     if (!desc || !vio_vk.device || desc->width <= 0 || desc->height <= 0 || desc->depth > 0) return NULL;
     int f = desc->format;
-    VkFormat fmt = vkc_tex_format(f);
+    VkFormat fmt = vkc_tex_format(f, desc->srgb);
     int compressed = vio_texfmt_is_compressed(f);
     if (fmt == VK_FORMAT_UNDEFINED) return NULL;
     if (vio_texfmt_is_astc(f) ? !vio_vk.astc_supported : (compressed && !vio_vk.bc_supported)) return NULL;

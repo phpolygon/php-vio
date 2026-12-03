@@ -11,7 +11,9 @@
 #ifndef VIO_TEXFMT_H
 #define VIO_TEXFMT_H
 
+#include <math.h>
 #include <stddef.h>
+#include <stdint.h>
 #include "../include/vio_types.h"
 
 static inline int vio_texfmt_is_astc(int f)
@@ -44,6 +46,40 @@ static inline int vio_texfmt_block_dim(int f)
         case VIO_FORMAT_ASTC_8x8: return 8;
         default: return vio_texfmt_block_bytes(f) ? 4 : 1;
     }
+}
+
+/* Formats with an sRGB twin ('srgb' => true). R8, BC4 and BC5 have none. */
+static inline int vio_texfmt_has_srgb(int f)
+{
+    return f == VIO_FORMAT_RGBA8 || f == VIO_FORMAT_BC1 || f == VIO_FORMAT_BC3 || f == VIO_FORMAT_BC7
+        || vio_texfmt_is_astc(f);
+}
+
+/* Average of four sRGB-encoded 8-bit values, taken in linear space and encoded
+ * again (rounded in sRGB space, as the GPU does). For the CPU mip filters;
+ * alpha is linear and must not go through here. Render thread only. */
+static inline uint8_t vio_srgb_average4(uint8_t a, uint8_t b, uint8_t c, uint8_t d)
+{
+    static float to_linear[256];
+    static float edge[255];   /* linear value halfway (in sRGB space) between code i and i + 1 */
+    static int ready = 0;
+    if (!ready) {
+        for (int i = 0; i < 511; i++) {
+            double s = (double)i / 510.0;
+            float lin = (float)(s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4));
+            if (i & 1) edge[i / 2] = lin;
+            else       to_linear[i / 2] = lin;
+        }
+        ready = 1;
+    }
+    float v = (to_linear[a] + to_linear[b] + to_linear[c] + to_linear[d]) * 0.25f;
+    int lo = 0, hi = 255;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (v > edge[mid]) lo = mid + 1;
+        else               hi = mid;
+    }
+    return (uint8_t)lo;
 }
 
 /* Colour channels the format carries (what a shader reads back as non-zero). */
