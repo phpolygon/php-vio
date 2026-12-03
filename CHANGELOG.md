@@ -1,3 +1,10 @@
+# [2.46.0](https://github.com/phpolygon/php-vio/compare/v2.45.4...v2.46.0) (2026-12-03)
+
+
+### Features
+
+* **text:** opt-in per-em glyph raster for shaped fonts ('em_size') ([8538f72](https://github.com/phpolygon/php-vio/commit/8538f7269f16e75504f3fbf0c083a434e50b2611))
+
 ## [2.45.4](https://github.com/phpolygon/php-vio/compare/v2.45.3...v2.45.4) (2026-11-28)
 
 
