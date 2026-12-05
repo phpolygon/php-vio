@@ -1,3 +1,10 @@
+## [2.48.2](https://github.com/phpolygon/php-vio/compare/v2.48.1...v2.48.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **d3d11,d3d12:** release the GPU objects of freed textures, buffers and shaders ([0cb98fe](https://github.com/phpolygon/php-vio/commit/0cb98fec16bd68221c136b292cf65e00cfe55c43))
+
 ## [2.48.1](https://github.com/phpolygon/php-vio/compare/v2.48.0...v2.48.1) (2026-12-03)
 
 
