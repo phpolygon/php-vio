@@ -11628,6 +11628,42 @@ static const char *d3d12_bundle_method(void) { return "bundle"; }
 
 /* ── Backend registration ─────────────────────────────────────────── */
 
+/* ── Buffer and shader object destructors (Zend free_object handlers) ── */
+
+#include "../../vio_buffer.h"
+#include "../../vio_shader.h"
+
+static void d3d12_destroy_buffer_obj(void *buf_obj)
+{
+    vio_buffer_object *bo = (vio_buffer_object *)buf_obj;
+    if (!bo->backend_buffer) return;
+    /* The context that bound it to the fragment stage may be gone already: the
+     * backend's slots outlive it and must not keep the pointer. */
+    for (int i = 0; i < VIO_MAX_FRAGMENT_STORAGE; i++) {
+        if (d3d12_fs_storage[i] == (vio_d3d12_buffer *)bo->backend_buffer) d3d12_fs_storage[i] = NULL;
+    }
+    d3d12_destroy_buffer(bo->backend_buffer);   /* waits out the frames in flight */
+    bo->backend_buffer = NULL;
+}
+
+static void d3d12_destroy_shader_obj(void *shader_obj)
+{
+    vio_shader_object *so = (vio_shader_object *)shader_obj;
+    /* The constant buffers vio_shader created for this shader go with it. */
+    if (so->cbuffer_backend) d3d12_destroy_buffer(so->cbuffer_backend);
+    if (so->frag_cbuffer_backend) d3d12_destroy_buffer(so->frag_cbuffer_backend);
+    so->cbuffer_backend = NULL;
+    so->frag_cbuffer_backend = NULL;
+    for (int i = 0; i < VIO_EXTRA_STAGE_COUNT; i++) {
+        if (so->stage_cb[i] && so->stage_cb[i]->backend) {
+            d3d12_destroy_buffer(so->stage_cb[i]->backend);
+            so->stage_cb[i]->backend = NULL;
+        }
+    }
+    if (so->backend_shader) d3d12_destroy_shader(so->backend_shader);
+    so->backend_shader = NULL;
+}
+
 static const vio_backend d3d12_backend = {
     .name              = "d3d12",
     .api_version       = VIO_BACKEND_API_VERSION,
@@ -11642,12 +11678,14 @@ static const vio_backend d3d12_backend = {
     .create_buffer     = d3d12_create_buffer,
     .update_buffer     = d3d12_update_buffer,
     .destroy_buffer    = d3d12_destroy_buffer,
+    .destroy_buffer_obj  = d3d12_destroy_buffer_obj,
     .create_texture    = d3d12_create_texture,
     .create_texture_3d = d3d12_create_texture_3d,
     .destroy_texture   = d3d12_destroy_texture,
     .destroy_texture_obj = d3d12_destroy_texture_obj,
     .compile_shader    = d3d12_compile_shader,
     .destroy_shader    = d3d12_destroy_shader,
+    .destroy_shader_obj  = d3d12_destroy_shader_obj,
     .begin_frame       = d3d12_begin_frame,
     .end_frame         = d3d12_end_frame,
     .draw              = d3d12_draw,
