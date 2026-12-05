@@ -20,6 +20,7 @@ static zend_object *vio_compute_pipeline_create_object(zend_class_entry *ce)
     p->backend_pipeline = NULL;
     p->backend          = NULL;
     p->valid            = 0;
+    zend_hash_init(&p->held, 4, NULL, ZVAL_PTR_DTOR, 0);
 
     zend_object_std_init(&p->std, ce);
     object_properties_init(&p->std, ce);
@@ -39,8 +40,15 @@ static void vio_compute_pipeline_free_object(zend_object *obj)
         }
         p->backend_pipeline = NULL;
     }
+    zend_hash_destroy(&p->held);   /* after the pipeline that pointed at them */
 
     zend_object_std_dtor(&p->std);
+}
+
+void vio_compute_pipeline_hold(vio_compute_pipeline_object *p, zend_ulong key, zval *object)
+{
+    Z_ADDREF_P(object);            /* first: it may be what the key already holds */
+    zend_hash_index_update(&p->held, key, object);
 }
 
 void vio_compute_pipeline_register(void)

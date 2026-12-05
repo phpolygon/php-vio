@@ -244,6 +244,8 @@ jobs:
             tests/render3d/308_mesh_raw_strings_all_backends.phpt \
             tests/render3d/309_texture_srgb_all_backends.phpt \
             tests/render3d/311_vulkan_mesh_free_releases_buffers.phpt \
+            tests/render3d/312_freed_gpu_objects_release.phpt \
+            tests/render3d/313_rt_bound_buffer_dropped.phpt \
             tests/render3d/199_acceleration_structure_update_all_backends.phpt \
             tests/render3d/200_rt_pipeline_groups_records_all_backends.phpt \
             tests/render3d/201_rt_pipeline_textures_all_backends.phpt \
@@ -496,6 +498,8 @@ jobs:
             tests/render3d/308_mesh_raw_strings_all_backends.phpt \
             tests/render3d/309_texture_srgb_all_backends.phpt \
             tests/render3d/311_vulkan_mesh_free_releases_buffers.phpt \
+            tests/render3d/312_freed_gpu_objects_release.phpt \
+            tests/render3d/313_rt_bound_buffer_dropped.phpt \
             tests/render3d/199_acceleration_structure_update_all_backends.phpt \
             tests/render3d/200_rt_pipeline_groups_records_all_backends.phpt \
             tests/render3d/201_rt_pipeline_textures_all_backends.phpt \
@@ -1227,6 +1231,8 @@ jobs:
             tests/render3d/120_indirect_draw_all_backends.phpt `
             tests/render3d/121_texture_array_bc_ktx2_all_backends.phpt `
             tests/render3d/310_mesh_free_releases_buffers.phpt `
+            tests/render3d/312_freed_gpu_objects_release.phpt `
+            tests/render3d/313_rt_bound_buffer_dropped.phpt `
             tests/render3d/308_mesh_raw_strings_all_backends.phpt `
             tests/render3d/309_texture_srgb_all_backends.phpt `
             tests/render3d/122_shading_rate_d3d12.phpt `

@@ -6259,6 +6259,7 @@ ZEND_FUNCTION(vio_compute_bind_buffer)
 
     ctx->backend->compute_bind_buffer(p->backend_pipeline, buf->backend_buffer,
                                       (int)slot, (int)access, element_count, elem_stride);
+    vio_compute_pipeline_hold(p, VIO_COMPUTE_HELD_KEY(slot, 0), buf_zval);
 }
 
 ZEND_FUNCTION(vio_compute_bind_image)
@@ -6301,6 +6302,7 @@ ZEND_FUNCTION(vio_compute_bind_image)
     }
 
     ctx->backend->compute_bind_image(p->backend_pipeline, tex, (int)slot, (int)access);
+    vio_compute_pipeline_hold(p, VIO_COMPUTE_HELD_KEY(slot, 1), tex_zval);
 }
 
 ZEND_FUNCTION(vio_compute_set_uniforms)
