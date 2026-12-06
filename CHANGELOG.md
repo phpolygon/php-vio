@@ -1,3 +1,10 @@
+# [2.50.0](https://github.com/phpolygon/php-vio/compare/v2.49.0...v2.50.0) (2026-12-06)
+
+
+### Features
+
+* **webview:** answer a scheme request later with vio_webview_respond ([016b386](https://github.com/phpolygon/php-vio/commit/016b38610e0881a0242d1363d5136d1ab06a7a63))
+
 # [2.49.0](https://github.com/phpolygon/php-vio/compare/v2.48.2...v2.49.0) (2026-12-06)
 
 
