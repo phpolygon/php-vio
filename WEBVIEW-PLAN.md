@@ -142,6 +142,9 @@ einem Viewport im selben Fenster (`vio_read_pixels` sieht den GPU-Teil).
 - **Redirects, Cookies, POST-Bodies** wie in Abschnitt 3: vio führt sie selbst, WebView2 sieht nie eine 302.
 - Test 263 schlägt auf diesem Host auch ohne diese Änderung fehl (`topmost`), nicht Teil dieses Zweigs.
 
+### W6 – Verzögerte Antworten ✅
+Gibt ein Scheme-Callback `null` zurück, bleibt die Anfrage offen; `vio_webview_respond($wv, $id, $antwort)` beendet sie später mit demselben `array|string` (Redirects, Cookies, Bodies wie sonst). Damit kann ein Worker-Thread (ext-parallel) die Anfragen bearbeiten, während die vio-Schleife im UI-Thread weiterläuft; er weckt sie mit `vio_wake()`. Test 314.
+
 ## 5. Übergabe Windows (erledigt, siehe W5) (WebView2) – Anweisungen für die nächste Sitzung
 
 Der Rest von W1. Alles andere (Kern, Cookies, Redirects, Streaming, Tests) steht; Windows liefert nur die Plattform-Slots.

@@ -263,6 +263,12 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_vio_webview_eval, 0, 2, _IS_BOOL
 	ZEND_ARG_TYPE_INFO(0, js, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_vio_webview_respond, 0, 3, _IS_BOOL, 0)
+	ZEND_ARG_OBJ_INFO(0, webview, VioWebview, 0)
+	ZEND_ARG_TYPE_INFO(0, id, IS_LONG, 0)
+	ZEND_ARG_TYPE_MASK(0, response, MAY_BE_ARRAY|MAY_BE_STRING, NULL)
+ZEND_END_ARG_INFO()
+
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_vio_webview_bounds, 0, 2, _IS_BOOL, 0)
 	ZEND_ARG_OBJ_INFO(0, webview, VioWebview, 0)
 	ZEND_ARG_TYPE_INFO(0, bounds, IS_ARRAY, 1)
@@ -1454,6 +1460,7 @@ ZEND_FUNCTION(vio_a11y_update);
 ZEND_FUNCTION(vio_webview);
 ZEND_FUNCTION(vio_webview_navigate);
 ZEND_FUNCTION(vio_webview_eval);
+ZEND_FUNCTION(vio_webview_respond);
 ZEND_FUNCTION(vio_webview_bounds);
 ZEND_FUNCTION(vio_webview_on_message);
 ZEND_FUNCTION(vio_webview_on_event);
@@ -1736,6 +1743,7 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_FE(vio_webview, arginfo_vio_webview)
 	ZEND_FE(vio_webview_navigate, arginfo_vio_webview_navigate)
 	ZEND_FE(vio_webview_eval, arginfo_vio_webview_eval)
+	ZEND_FE(vio_webview_respond, arginfo_vio_webview_respond)
 	ZEND_FE(vio_webview_bounds, arginfo_vio_webview_bounds)
 	ZEND_FE(vio_webview_on_message, arginfo_vio_webview_on_message)
 	ZEND_FE(vio_webview_on_event, arginfo_vio_webview_on_event)
