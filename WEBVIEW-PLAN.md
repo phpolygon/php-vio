@@ -172,7 +172,11 @@ Der Rest von W1. Alles andere (Kern, Cookies, Redirects, Streaming, Tests) steht
    `reply_end`. Header als `"Name: Wert\r\n"`-Liste. `reply_fail`: Antwort mit Status 0 bzw. `Deferral.Complete` ohne Response.
 4. **Brücke:** `window.vio.postMessage(v)` → `window.chrome.webview.postMessage(JSON.stringify(v))`,
    `window.__vioPost(s)` → `postMessage(String(s))`; ankommend `TryGetWebMessageAsString` → `vio_webview_message_event`.
-   `set_script`: altes Skript per id entfernen, neues hinzufügen (Bridge zuerst).
+   `set_script`: altes Skript per id entfernen, neues hinzufügen (Bridge zuerst). **Ohne zu warten:**
+   WebView2 beantwortet `AddScriptToExecuteOnDocumentCreated` erst, wenn die Seite, die gerade lädt, freigegeben
+   ist - und die wartet auf unsere (verzögerte) Antwort. Wer hier blockiert, hängt bis zum Timeout (10 s je
+   Antwort mit geänderten Cookies, Test 315). Der Handler legt die Skript-id selbst ab; ein inzwischen
+   überholtes Skript entfernt er sofort wieder.
 5. **Ereignisse:** `NavigationStarting`/`ContentLoading` → navigated (URL), `DocumentTitleChanged` → title,
    `NewWindowRequested` → new_window und `Handled = TRUE`. Devtools über `Settings.AreDevToolsEnabled`,
    `transparent` über `DefaultBackgroundColor` (alpha 0).
