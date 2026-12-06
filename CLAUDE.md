@@ -8,6 +8,23 @@ für die PHPolygon Game Engine. Aktuell **v2.30.0**, 280 PHP-Funktionen, 21 Zend
 6 Backends, 314 PHPT-Tests. Releases laufen über semantic-release
 (`.github/workflows/release.yml`, Conventional Commits → `CHANGELOG.md`).
 
+## Grenze zu PHPolygon – die Engine ist die Quelle der Wahrheit
+
+Alle Informationen liegen in der Engine. Beim Start (und später per Worker-Threads, wenn die
+PHP-Spiellogik etwas weitergibt) übergibt sie sie an php-vio, damit C sie verarbeiten kann.
+
+- C verarbeitet nur, was die Engine übergibt: Daten und allgemeine Aufträge (Zeichnen, Compute,
+  Kodieren, Textsatz). Kopien und abgeleitete Daten in C sind in Ordnung, solange C nie die Quelle ist.
+- C erfindet keine Daten und keine Regeln: keine Schwellwerte, Rangfolgen, Qualitätsstufen oder
+  Standardwerte mit Wirkung auf das Spiel, die die Engine nicht vorgegeben hat und nicht abfragen
+  oder überschreiben kann. Gibt es einen Standard, ist er dokumentiert und per Option übersteuerbar.
+- C entscheidet nie, WAS gezeichnet wird (Sichtbarkeit, LOD, Reihenfolge). Es führt aus, was die
+  Engine festlegt, auch wenn die Ausführung auf der GPU läuft (z.B. GPU-Culling per Compute).
+- Neue Fähigkeit: erst Rohdaten/Fähigkeiten nach oben melden (`vio_gpu_info()`, Feature-Flags),
+  die Entscheidung trifft die Engine.
+- Bekannte Abweichungen (abzubauen): Backend-Wahl bei `auto` samt Kalibrierlauf
+  (`vio_benchmark_backends`), Temperatur→Druckstufe-Schwellen in `src/vio_thermal.c`.
+
 ## Build
 
 ### macOS (Homebrew)
