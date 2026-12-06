@@ -1,3 +1,10 @@
+# [2.49.0](https://github.com/phpolygon/php-vio/compare/v2.48.2...v2.49.0) (2026-12-06)
+
+
+### Features
+
+* **desktop:** add the Win32 system webview on WebView2 ([68c9865](https://github.com/phpolygon/php-vio/commit/68c98657fd791890052725a0dfeeea92bf86a7cd))
+
 ## [2.48.2](https://github.com/phpolygon/php-vio/compare/v2.48.1...v2.48.2) (2026-12-05)
 
 
