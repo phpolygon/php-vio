@@ -295,6 +295,7 @@ if (PHP_VIO != "no") {
     CHECK_LIB("user32.lib", "vio");
     CHECK_LIB("shell32.lib", "vio");
     CHECK_LIB("imm32.lib", "vio");   // IME composition (vio_on_preedit)
+    CHECK_LIB("shlwapi.lib", "vio");   // SHCreateMemStream (webview answers)
 
     // AccessKit (DESKTOP-APP-PLAN Phase 5): the static MSVC library of the
     // accesskit-c release package and the system libraries the Rust code needs.

@@ -319,6 +319,7 @@ static void w32_apply_aspect(vio_win32_window *w, WPARAM edge, RECT *r)
 }
 
 static char *w32_utf8(const WCHAR *w);
+static void w32_webview_resize(HWND hwnd);
 
 /* The IME composition as UTF-8 + caret (codepoints) -> vio_on_preedit. */
 static void w32_ime_report(vio_win32_window *w, HIMC imc)
@@ -453,6 +454,7 @@ static LRESULT CALLBACK w32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case WM_SIZE:
             w32_report_size(w);
+            w32_webview_resize(hwnd);
             w32_update_clip(w);
             if (wp == SIZE_MINIMIZED) vio_input_minimize_event(w->input, 1);
             else if (wp == SIZE_RESTORED || wp == SIZE_MAXIMIZED) vio_input_minimize_event(w->input, 0);
@@ -2182,6 +2184,8 @@ static int w32_clipboard_get(char **out_utf8)
     return 1;
 }
 
+#include "vio_webview_win32.inc"
+
 /* vio_window 'parent' / 'modal': an owned window stays above its owner and goes
  * with it; a modal one disables the owner (input, Alt+Tab) like a dialog. */
 static int w32_set_parent(vio_window_handle h, vio_window_handle ph, int modal)
@@ -2277,6 +2281,17 @@ static const vio_platform vio_platform_win32 = {
     .set_ime_rect         = w32_set_ime_rect,
     .set_ime_enabled      = w32_set_ime_enabled,
     .set_parent           = w32_set_parent,
+    .available            = w32_available,
+    .webview_create       = w32_webview_create,
+    .webview_destroy      = w32_webview_destroy,
+    .webview_navigate     = w32_webview_navigate,
+    .webview_eval         = w32_webview_eval,
+    .webview_set_bounds   = w32_webview_set_bounds,
+    .webview_set_script   = w32_webview_set_script,
+    .webview_reply_head   = w32_webview_reply_head,
+    .webview_reply_data   = w32_webview_reply_data,
+    .webview_reply_end    = w32_webview_reply_end,
+    .webview_reply_fail   = w32_webview_reply_fail,
 };
 
 void vio_platform_win32_register(void)
