@@ -1,6 +1,6 @@
 # System-Webview – Plan
 
-> **Status:** 🚧 macOS und Linux umgesetzt (2026-11-06, Tests 292–299), Issue #120. Offen: Win32 (WebView2).
+> **Status:** 🚧 macOS, Linux und Windows umgesetzt (Tests 292–299), Issue #120. Windows (2026-12-06): WebView2 ohne SDK zur Build-Zeit, Tests 292–298 grün, der Editor (Laravel 13 + Vue) lädt in einem Prozess (`examples/webview_laravel.php <app> --smoke`). Offen: echter Eingabetest unter Win32, `VIO_REQUIRE_WEBVIEW=1` in der Windows-CI, Streaming (siehe unten).
 > **Baut auf:** `DESKTOP-APP-PLAN.md` Phasen 0–5 (Event-Loop, mehrere Fenster, Menüs, Dialoge, Tray, IME, AccessKit).
 > **Ziel:** NativePHP-Apps (Laravel + Blade/Livewire/Inertia) laufen auf php-vio ohne Electron. php-vio liefert eine
 > System-Webview als Kind eines `VioWindow` und eine Brücke, die Anfragen der Webview im selben Prozess an PHP gibt –
@@ -127,7 +127,22 @@ einem Viewport im selben Fenster (`vio_read_pixels` sieht den GPU-Teil).
 - `vio.stub.php`, CLAUDE.md (API, Testtabelle, nächste freie Nummer), README, Phase 6 in `DESKTOP-APP-PLAN.md`.
 - Folge-Issues für die Lücken aus Abschnitt 5.
 
-## 5. Übergabe Windows (WebView2) – Anweisungen für die nächste Sitzung
+### W5 – Windows (WebView2) – ✅ bis auf die Folgepunkte
+`src/platform/win32/vio_webview_win32.inc` (von `vio_platform_win32.c` eingebunden), COM-Vtables aus `vio_webview2.h`, erzeugt von
+`scripts/gen_webview2_header.php` aus dem SDK-Header (NuGet `Microsoft.Web.WebView2`, nicht eingecheckt). Befunde:
+- **Runtime:** `WebView2Loader.dll` (neben php.exe) wenn vorhanden, sonst `EmbeddedBrowserWebView.dll` der Evergreen-Runtime
+  (Registry `EdgeUpdate\Clients\{F3017226-…}` `pv`, nicht `ClientState`), Export `CreateWebViewEnvironmentWithOptionsInternal(TRUE, 0, …)`.
+- **Benutzerdaten:** `%LOCALAPPDATA%\php-vio\WebView2\<exe>-<hash der Schemes>` (`VIO_WEBVIEW2_USER_DATA` überschreibt die Basis). Ein Environment
+  mit anderen Optionen kann einen Ordner nicht teilen, daher der Hash. localStorage bleibt über Starts erhalten.
+- **Alle Engine-Rückrufe** kommen als Nachrichten des STA-Threads, also nur innerhalb von `vio_poll_events` / `vio_wait_events`.
+- **Streaming geht nicht:** ein `IStream` kann nicht „noch nicht“ lesen. `E_PENDING` beendet den Body, ein blockierendes `Read`
+  (auch auf dem Engine-Thread, per Free-Threaded-Marshaler) hält die Ereignisse der Engine an. Eine Antwort geht deshalb erst an die
+  Engine, wenn PHP sie beendet hat (Generator durchgelaufen); endliche SSE-Antworten und große Bodies gehen, Dauerströme nicht. Test 295
+  prüft den Live-Teil auf Windows nicht. Wer Ereignisse laufend braucht, nimmt `vio_webview_eval` / die Brücke.
+- **Redirects, Cookies, POST-Bodies** wie in Abschnitt 3: vio führt sie selbst, WebView2 sieht nie eine 302.
+- Test 263 schlägt auf diesem Host auch ohne diese Änderung fehl (`topmost`), nicht Teil dieses Zweigs.
+
+## 5. Übergabe Windows (erledigt, siehe W5) (WebView2) – Anweisungen für die nächste Sitzung
 
 Der Rest von W1. Alles andere (Kern, Cookies, Redirects, Streaming, Tests) steht; Windows liefert nur die Plattform-Slots.
 

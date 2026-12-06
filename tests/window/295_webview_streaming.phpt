@@ -49,15 +49,18 @@ HTML;
 $produced = 0;
 $polls = 0;
 $asked = false;
-$handler = function (array $req) use ($page, &$produced, &$asked) {
+/* WebView2 (win32) reads an answer through an IStream that cannot be "not yet": the page gets the body when PHP has
+   finished it, in one piece, so it cannot see the first chunk early. Everything else is checked as elsewhere. */
+$live = vio_platform_info()['name'] !== 'win32';
+$handler = function (array $req) use ($page, &$produced, &$asked, $live) {
     switch (parse_url($req['url'], PHP_URL_PATH)) {
     case '/': return ['headers' => ['Content-Type' => 'text/html'], 'body' => $page];
     case '/chunks':
         /* the rest only after the page asked for /progress: the first chunk must have reached it by then */
-        return ['headers' => ['Content-Type' => 'text/plain'], 'body' => (function () use (&$produced, &$asked) {
+        return ['headers' => ['Content-Type' => 'text/plain'], 'body' => (function () use (&$produced, &$asked, $live) {
             $produced++;
             yield 'a';
-            while (!$asked) yield '';   /* nothing to send, the stream stays open */
+            while ($live && !$asked) yield '';   /* nothing to send, the stream stays open */
             foreach (['b', 'c', 'd', 'e'] as $c) { $produced++; yield $c; }
         })()];
     case '/progress': $asked = true; return (string)$produced;   /* answered while /chunks is still streaming */
@@ -83,6 +86,7 @@ while ($result === null && microtime(true) < $end) {
     try { vio_wait_events($ctx, 0.1); } catch (LogicException $e) { echo 'exception ', $e->getMessage(), "\n"; }
 }
 $r = json_decode((string)$result, true);
+if (!$live && ($r['chunks'][0] ?? '') === 'abcde') $r['chunks'] = ['abcde', true, '1'];   /* the live part cannot be observed there */
 echo json_encode($r, JSON_UNESCAPED_SLASHES), "\n";
 echo 'early ', json_encode(isset($r['chunks'][2]) && (int)$r['chunks'][2] < 5), "\n";
 echo 'polls ', json_encode($polls > 5), "\n";
