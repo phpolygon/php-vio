@@ -79,6 +79,9 @@ typedef struct _wv2_handler {
     LONG             ref;
     vio_w32_webview *wv;     /* NULL once the webview is gone */
     void            *aux;
+    int              async;  /* script handler nobody waits for: it files the script id itself */
+    int              done;   /* async: the engine has answered, the slot can be reused */
+    unsigned         gen;    /* async: which set_script call this belongs to */
 } wv2_handler;
 
 static void wv2_handler_free(wv2_handler *h) { free(h); }
@@ -137,6 +140,8 @@ struct _vio_w32_webview {
     vio_w32_webview         *next;
     wv2_handler             *handlers[8];
     int                      handler_count;
+    unsigned                 script_gen;     /* bumped by every set_script */
+    wv2_handler             *async[16];      /* set_script calls the engine has not answered yet */
 };
 
 static vio_w32_webview *wv2_list;
@@ -227,6 +232,21 @@ static HRESULT STDMETHODCALLTYPE wv2_script_done_Invoke(void *This, HRESULT hr, 
 {
     wv2_handler *h = (wv2_handler *)This;
     if (!h->wv) return S_OK;
+    if (h->async) {
+        /* The engine only answers once the page it is loading is released, so a caller that waited here
+         * would deadlock with a request it has not answered yet. A newer set_script supersedes this one:
+         * its script is removed again at once, the current one is remembered for the next replacement. */
+        if (SUCCEEDED(hr) && id) {
+            if (h->gen == h->wv->script_gen) {
+                free(h->wv->script_id);
+                h->wv->script_id = _wcsdup(id);
+            } else if (h->wv->core) {
+                h->wv->core->lpVtbl->RemoveScriptToExecuteOnDocumentCreated(h->wv->core, id);
+            }
+        }
+        h->done = 1;
+        return S_OK;
+    }
     if (SUCCEEDED(hr) && id && h->aux) {   /* aux: where to keep the id of the extra script */
         WCHAR **slot = (WCHAR **)h->aux;
         free(*slot);
@@ -704,6 +724,26 @@ static int wv2_add_script(vio_w32_webview *wv, const WCHAR *js, WCHAR **id_slot)
     return ok;
 }
 
+/* Register a document-start script without waiting for the engine's answer. */
+static int wv2_add_script_async(vio_w32_webview *wv, const WCHAR *js)
+{
+    int slot = -1;
+    for (int i = 0; i < 16; i++) {
+        wv2_handler *o = wv->async[i];
+        if (o && o->done) { wv2_handler_Release(o); wv->async[i] = NULL; o = NULL; }
+        if (!o && slot < 0) slot = i;
+    }
+    if (slot < 0) return wv2_add_script(wv, js, &wv->script_id);   /* sixteen in flight: wait for this one */
+    wv2_handler *h = wv2_handler_new(&wv2_script_done_vtbl, wv);
+    if (!h) return 0;
+    h->async = 1;
+    h->gen = wv->script_gen;
+    HRESULT hr = wv->core->lpVtbl->AddScriptToExecuteOnDocumentCreated(wv->core, js, (ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler *)h);
+    if (FAILED(hr)) { h->wv = NULL; wv2_handler_Release(h); return 0; }
+    wv->async[slot] = h;
+    return 1;
+}
+
 /* ── Placement ─────────────────────────────────────────────────────── */
 
 static void wv2_place(vio_w32_webview *wv)
@@ -837,6 +877,7 @@ static void w32_webview_destroy(void *p)
     if (!wv) return;
     for (vio_w32_webview **pp = &wv2_list; *pp; pp = &(*pp)->next) if (*pp == wv) { *pp = wv->next; break; }
     for (int i = 0; i < wv->handler_count; i++) { wv->handlers[i]->wv = NULL; }
+    for (int i = 0; i < 16; i++) if (wv->async[i]) wv->async[i]->wv = NULL;
     if (wv->core) {
         wv->core->lpVtbl->remove_WebMessageReceived(wv->core, wv->tok_msg);
         wv->core->lpVtbl->remove_WebResourceRequested(wv->core, wv->tok_res);
@@ -846,6 +887,7 @@ static void w32_webview_destroy(void *p)
     }
     while (wv->requests) wv2_request_drop(wv, wv->requests);
     for (int i = 0; i < wv->handler_count; i++) wv2_handler_Release(wv->handlers[i]);
+    for (int i = 0; i < 16; i++) if (wv->async[i]) wv2_handler_Release(wv->async[i]);
     if (wv->ctl) { wv->ctl->lpVtbl->Close(wv->ctl); wv->ctl->lpVtbl->Release(wv->ctl); }
     if (wv->core) wv->core->lpVtbl->Release(wv->core);
     if (wv->env) wv->env->lpVtbl->Release(wv->env);
@@ -886,6 +928,7 @@ static int w32_webview_set_bounds(void *p, int has_bounds, int x, int y, int wid
 static int w32_webview_set_script(void *p, const char *js)
 {
     vio_w32_webview *wv = (vio_w32_webview *)p;
+    wv->script_gen++;
     if (wv->script_id) {
         wv->core->lpVtbl->RemoveScriptToExecuteOnDocumentCreated(wv->core, wv->script_id);
         free(wv->script_id);
@@ -893,7 +936,7 @@ static int w32_webview_set_script(void *p, const char *js)
     }
     if (js && js[0]) {
         WCHAR *w = wv2_wide(js);
-        if (w) { wv2_add_script(wv, w, &wv->script_id); free(w); }
+        if (w) { wv2_add_script_async(wv, w); free(w); }
     }
     return 1;
 }
