@@ -29,6 +29,16 @@
 zend_class_entry *vio_webview_ce = NULL;
 static zend_object_handlers vio_webview_handlers;
 
+/* A request whose callback answered null: it stays open in the engine until vio_webview_respond. */
+typedef struct _vio_wv_pending {
+    uint64_t                id;
+    char                   *method, *url;
+    char                   *body;
+    size_t                  body_len;
+    int                     navigation, depth;
+    struct _vio_wv_pending *next;
+} vio_wv_pending;
+
 typedef struct _vio_wv_stream {
     uint64_t               id;
     zend_object_iterator  *it;
@@ -57,6 +67,7 @@ typedef struct _vio_webview_object {
     zval           schemes;   /* array: scheme => callable */
     zval           on_message, on_event;
     vio_wv_stream *streams;
+    vio_wv_pending *pending;
     struct _vio_webview_object *next;   /* live list */
     zend_object    std;
 } vio_webview_object;
@@ -463,6 +474,18 @@ static void wv_stream_free(vio_wv_stream *s)
     efree(s);
 }
 
+/* Unlink and free one pending request. */
+static void wv_pending_free(vio_webview_object *wv, vio_wv_pending *p)
+{
+    for (vio_wv_pending **pp = &wv->pending; *pp; pp = &(*pp)->next) {
+        if (*pp == p) { *pp = p->next; break; }
+    }
+    free(p->method);
+    free(p->url);
+    free(p->body);
+    free(p);
+}
+
 /* Close the platform webview (idempotent); the object stays, refusing calls. */
 static void vio_webview_close(vio_webview_object *wv)
 {
@@ -481,6 +504,7 @@ static void vio_webview_close(vio_webview_object *wv)
         wv->streams = s->next;
         wv_stream_free(s);
     }
+    while (wv->pending) wv_pending_free(wv, wv->pending);
 }
 
 void vio_webview_window_closing(vio_window_handle window)
@@ -502,6 +526,7 @@ static zend_object *vio_webview_create_object(zend_class_entry *ce)
     wv->cookie_seq = 0;
     wv->owner = NULL;
     wv->streams = NULL;
+    wv->pending = NULL;
     wv->next = NULL;
     ZVAL_UNDEF(&wv->schemes);
     ZVAL_UNDEF(&wv->on_message);
@@ -780,36 +805,13 @@ static char *wv_redirect_target(zval *ret, const char *url, int *status)
 
 #define WV_MAX_REDIRECTS 20   /* as fetch() */
 
-static void wv_deliver_request_depth(vio_wv_event *e, int depth)
+static void wv_deliver_request_depth(vio_wv_event *e, int depth);
+
+/* Answer (or follow the redirect of) what a callback or vio_webview_respond produced for e. */
+static void wv_answer(vio_webview_object *wv, vio_wv_event *e, zval *retp, int ok, int depth)
 {
-    vio_webview_object *wv = e->wv;
-    zval *cb = wv_scheme_callback(wv, e->url);
-    if (!cb) { wv_reply_simple(wv, e->id, 404, "no handler for this scheme"); return; }
-
-    zval req, headers, ret;
-    array_init(&req);
-    add_assoc_long(&req, "id", (zend_long)e->id);
-    add_assoc_string(&req, "method", e->method);
-    add_assoc_string(&req, "url", e->url);
-    array_init(&headers);
-    const char *p = e->headers;
-    for (int i = 0; i < e->header_count; i++) {
-        const char *name = p; p += strlen(p) + 1;
-        const char *value = p; p += strlen(p) + 1;
-        if (strcasecmp(name, "cookie") == 0) continue;   /* vio's jar answers for cookies */
-        add_assoc_string(&headers, name, value);
-    }
-    char host[256], path[1024];
-    wv_url_parts(e->url, host, sizeof(host), path, sizeof(path));
-    char *cookie = wv_jar_header(wv, host, path);
-    if (cookie) { add_assoc_string(&headers, "Cookie", cookie); free(cookie); }
-    add_assoc_zval(&req, "headers", &headers);
-    add_assoc_stringl(&req, "body", e->body, e->body_len);
-
-    ZVAL_UNDEF(&ret);
-    GC_ADDREF(&wv->std);   /* the callback may drop the last reference */
-    int ok = call_user_function(NULL, NULL, cb, &ret, 1, &req) == SUCCESS;
-    zval_ptr_dtor(&req);
+    zval ret;
+    ZVAL_COPY_VALUE(&ret, retp);
     int status = 0;
     char *target = NULL;
     if (wv->handle && !EG(exception) && ok && (target = wv_redirect_target(&ret, e->url, &status)) && !wv_scheme_callback(wv, target)) {
@@ -857,6 +859,58 @@ static void wv_deliver_request_depth(vio_wv_event *e, int depth)
         wv_reply(wv, e->id, &ret, e->url);
     }
     free(target);
+}
+
+/* The callback answered null: keep what is needed to finish the request when PHP responds. */
+static void wv_defer(vio_webview_object *wv, vio_wv_event *e, int depth)
+{
+    vio_wv_pending *p = (vio_wv_pending *)calloc(1, sizeof(*p));
+    if (!p) { wv_reply_simple(wv, e->id, 500, "out of memory"); return; }
+    p->id = e->id;
+    p->method = wv_strdup(e->method);
+    p->url = wv_strdup(e->url);
+    p->navigation = e->navigation;
+    p->depth = depth;
+    if (e->body_len) {
+        p->body = (char *)malloc(e->body_len);
+        if (p->body) { memcpy(p->body, e->body, e->body_len); p->body_len = e->body_len; }
+    }
+    p->next = wv->pending;
+    wv->pending = p;
+}
+
+static void wv_deliver_request_depth(vio_wv_event *e, int depth)
+{
+    vio_webview_object *wv = e->wv;
+    zval *cb = wv_scheme_callback(wv, e->url);
+    if (!cb) { wv_reply_simple(wv, e->id, 404, "no handler for this scheme"); return; }
+
+    zval req, headers, ret;
+    array_init(&req);
+    add_assoc_long(&req, "id", (zend_long)e->id);
+    add_assoc_string(&req, "method", e->method);
+    add_assoc_string(&req, "url", e->url);
+    array_init(&headers);
+    const char *p = e->headers;
+    for (int i = 0; i < e->header_count; i++) {
+        const char *name = p; p += strlen(p) + 1;
+        const char *value = p; p += strlen(p) + 1;
+        if (strcasecmp(name, "cookie") == 0) continue;   /* vio's jar answers for cookies */
+        add_assoc_string(&headers, name, value);
+    }
+    char host[256], path[1024];
+    wv_url_parts(e->url, host, sizeof(host), path, sizeof(path));
+    char *cookie = wv_jar_header(wv, host, path);
+    if (cookie) { add_assoc_string(&headers, "Cookie", cookie); free(cookie); }
+    add_assoc_zval(&req, "headers", &headers);
+    add_assoc_stringl(&req, "body", e->body, e->body_len);
+
+    ZVAL_UNDEF(&ret);
+    GC_ADDREF(&wv->std);   /* the callback may drop the last reference */
+    int ok = call_user_function(NULL, NULL, cb, &ret, 1, &req) == SUCCESS;
+    zval_ptr_dtor(&req);
+    if (wv->handle && !EG(exception) && ok && Z_TYPE(ret) == IS_NULL) wv_defer(wv, e, depth);   /* answered later */
+    else wv_answer(wv, e, &ret, ok, depth);
     zval_ptr_dtor(&ret);
     OBJ_RELEASE(&wv->std);
 }
@@ -868,6 +922,9 @@ static void wv_deliver_request(vio_wv_event *e)
 
 static void wv_drop_stream(vio_webview_object *wv, uint64_t id)
 {
+    for (vio_wv_pending *p = wv->pending; p; p = p->next) {
+        if (p->id == id) { wv_pending_free(wv, p); break; }
+    }
     for (vio_wv_stream **pp = &wv->streams; *pp; pp = &(*pp)->next) {
         if ((*pp)->id == id) {
             vio_wv_stream *s = *pp;
@@ -1227,6 +1284,50 @@ ZEND_FUNCTION(vio_webview_eval)
     if (!wv) RETURN_THROWS();
     if (memchr(ZSTR_VAL(js), '\0', ZSTR_LEN(js))) { zend_argument_value_error(2, "must not contain NUL bytes"); RETURN_THROWS(); }
     RETURN_BOOL(vio_plat()->webview_eval(wv->handle, ZSTR_VAL(js)));
+}
+
+/* vio_webview_respond: the answer to a request whose callback returned null. */
+ZEND_FUNCTION(vio_webview_respond)
+{
+    zval *zv, *response;
+    zend_long id;
+    ZEND_PARSE_PARAMETERS_START(3, 3)
+        Z_PARAM_OBJECT_OF_CLASS(zv, vio_webview_ce)
+        Z_PARAM_LONG(id)
+        Z_PARAM_ZVAL(response)
+    ZEND_PARSE_PARAMETERS_END();
+    vio_webview_object *wv = wv_arg(zv, 1);
+    if (!wv) RETURN_THROWS();
+    if (Z_TYPE_P(response) != IS_ARRAY && Z_TYPE_P(response) != IS_STRING) {
+        zend_argument_type_error(3, "must be of type array|string, %s given", zend_zval_value_name(response));
+        RETURN_THROWS();
+    }
+    vio_wv_pending *p = wv->pending;
+    while (p && p->id != (uint64_t)id) p = p->next;
+    if (!p) RETURN_FALSE;   /* unknown, already answered, or cancelled by the page */
+
+    vio_wv_event e;
+    memset(&e, 0, sizeof(e));
+    e.wv = wv;
+    e.id = p->id;
+    e.method = p->method;
+    e.url = p->url;
+    e.navigation = p->navigation;
+    e.body = p->body;
+    e.body_len = p->body_len;
+    int depth = p->depth;
+    /* e borrows p's strings: unlink p, answer, then free it */
+    for (vio_wv_pending **pp = &wv->pending; *pp; pp = &(*pp)->next) {
+        if (*pp == p) { *pp = p->next; break; }
+    }
+    GC_ADDREF(&wv->std);
+    wv_answer(wv, &e, response, 1, depth);
+    OBJ_RELEASE(&wv->std);
+    free(p->method);
+    free(p->url);
+    free(p->body);
+    free(p);
+    RETURN_TRUE;
 }
 
 ZEND_FUNCTION(vio_webview_bounds)

@@ -281,6 +281,15 @@ function vio_webview_navigate(VioWebview $webview, string $url): bool {}
 function vio_webview_eval(VioWebview $webview, string $js): bool {}
 
 /**
+ * Answer a scheme request later: when the scheme callback returns null the request stays open (the page waits) and
+ * is finished by this call with the same array|string a callback would have returned (redirects, cookies and
+ * chunked bodies work as usual). false: unknown id, already answered, or the page cancelled it. Call it from the
+ * thread that polls events; a worker thread wakes that loop with vio_wake().
+ * @param array{status?: int, headers?: array, body?: string|iterable}|string $response
+ */
+function vio_webview_respond(VioWebview $webview, int $id, array|string $response): bool {}
+
+/**
  * Place the webview at [x, y, width, height] (logical units), or null for the whole client area.
  * @param array{int|float, int|float, int|float, int|float}|null $bounds
  */
