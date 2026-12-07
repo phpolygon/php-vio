@@ -9,7 +9,12 @@ D3D11 process by 40 MB, 1000 storage buffers of 4 KB grew a D3D12 process by
 68 MB, and every D3D11 context that had compiled a shader kept its device alive.
 
 Memory part: textures and storage buffers are churned inside one context; on D3D
-the headless context runs on WARP, whose resources live in process memory.
+the headless context runs on WARP, whose resources live in process memory. The
+process size also moves in steps without a leak behind them: measured on D3D12
+with system WARP, one batch of 20 contexts shrank the process by 39 MB and a later
+one grew it by 42 MB, and one CI run saw +145 MB where a rerun passed. So one
+grown batch is not a leak: a leak grows with every batch, and only growth in three
+batches in a row fails.
 
 Lifetime part: releasing must not pull anything away that is still used. A buffer
 and a storage image dropped after vio_compute_bind_* are still read and written by
@@ -43,6 +48,20 @@ function process_bytes(): int {
         return preg_match('/^VmRSS:\s+(\d+) kB/m', (string)file_get_contents('/proc/self/status'), $m) ? $m[1] * 1024 : 0;
     }
     return (int)trim((string)shell_exec('powershell -NoProfile -NonInteractive -Command "(Get-Process -Id ' . getmypid() . ').PrivateMemorySize64"'));
+}
+
+/* Runs $batch until one run leaves the process within the limit; null then, else the smallest of three growths in MB. */
+function sustained_growth(callable $batch): ?float {
+    $grown = [];
+    for ($try = 0; $try < 3; $try++) {
+        $before = process_bytes();
+        if ($before <= 0) return -1.0;
+        $batch();
+        $mb = (process_bytes() - $before) / 1048576;
+        if ($mb <= 100) return null;
+        $grown[] = $mb;
+    }
+    return min($grown);
 }
 
 function open_ctx(string $name) {
@@ -102,12 +121,14 @@ function memory(string $name): array {
     foreach ($kinds as $kind => $once) {
         for ($i = 0; $i < 10; $i++) $once(true);    // warm up: rings, allocator pools
         drain($ctx);
-        $before = process_bytes();
-        for ($i = 0; $i < CHURN; $i++) $once(true);
-        drain($ctx);
-        $grown = (process_bytes() - $before) / 1048576;
-        if ($before <= 0) $fail[] = "could not read the process size";
-        if ($grown > 100) $fail[] = sprintf("%d dropped %s of 4 MB left %.0f MB behind", CHURN, $kind, $grown);
+        $grown = sustained_growth(function () use ($once, $ctx): void {
+            for ($i = 0; $i < CHURN; $i++) $once(true);
+            drain($ctx);
+        });
+        if ($grown !== null) {
+            $fail[] = $grown < 0 ? "could not read the process size"
+                : sprintf("every batch of %d dropped %s of 4 MB left at least %.0f MB behind", CHURN, $kind, $grown);
+        }
         if ($kind === 'textures') {
             $once(true);                             // read right after the frame that drew and dropped it
             if (!green($ctx)) $fail[] = "the frame lost the texture that was dropped after its draw";
@@ -130,10 +151,10 @@ function contexts(string $name): array {
         vio_destroy($ctx);
     };
     for ($i = 0; $i < 6; $i++) $once($i);
-    $before = process_bytes();
-    for ($i = 0; $i < 20; $i++) $once($i);
-    $grown = (process_bytes() - $before) / 1048576;
-    return $grown > 100 ? [sprintf("20 destroyed contexts with 4 shaders each left %.0f MB behind", $grown)] : [];
+    $grown = sustained_growth(function () use ($once): void {
+        for ($i = 0; $i < 20; $i++) $once($i);
+    });
+    return $grown === null ? [] : [sprintf("every batch of 20 destroyed contexts with 4 shaders each left at least %.0f MB behind", $grown)];
 }
 
 function lifetimes(string $name): array {
