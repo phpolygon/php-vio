@@ -1,3 +1,10 @@
+## [2.50.1](https://github.com/phpolygon/php-vio/compare/v2.50.0...v2.50.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **webview:** do not wait for the engine when publishing the cookie jar (Win32) ([6bcb32e](https://github.com/phpolygon/php-vio/commit/6bcb32eb40df5dc856f20b8c9e1adfa3ed3a5a05))
+
 # [2.50.0](https://github.com/phpolygon/php-vio/compare/v2.49.0...v2.50.0) (2026-12-06)
 
 
