@@ -1641,7 +1641,17 @@ function vio_set_uniforms(VioContext $context, array $uniforms): void {}
  *     'pipeline' => VioPipeline,             // optional; bound only on change
  *     'textures' => [ slot => VioTexture ],  // optional; GL slot => texture
  *     'uniforms' => [ 'u_name' => value ],   // optional; per-draw uniform deltas
+ *     'instance_count' => int,               // optional; draws that many instances
+ *     'instances'      => string|array,      // with instance_count: packed mat4s (16 floats
+ *                                            //   each) as vio_draw_instanced takes them;
+ *                                            //   without it: the storage buffer bound with
+ *                                            //   vio_bind_storage_buffer (VIO_FEATURE_VERTEX_STORAGE)
+ *     'first_instance' => int,               // optional, >= 0: instances skipped in 'instances';
+ *                                            //   must be 0 for a storage buffer
  *   ]
+ *
+ * The instance keys are honoured since VIO_FEATURE_PACKED_SUBMIT; before it a record drew
+ * ONE instance whatever it said (probe the flag before relying on them).
  *
  * Records are applied strictly in array order, so the bound shader's sticky
  * cbuffer ends up byte-identical to issuing vio_bind_pipeline / vio_bind_texture
@@ -1652,13 +1662,91 @@ function vio_set_uniforms(VioContext $context, array $uniforms): void {}
 function vio_submit_batch(VioContext $context, array $draws): void {}
 
 /**
+ * Marshal an ['u_name' => value, ...] array ONCE into an immutable VioUniformSet for
+ * vio_submit_packed. Values are int, float, or an array of 1..16 ints/floats (flat, or
+ * nested like a matrix's rows) - exactly what vio_set_uniform takes - and are converted
+ * to float32 here, so applying the set later writes the same bytes the one-by-one
+ * vio_set_uniform calls would. Where each name lives in a shader's constant buffers is
+ * resolved on first use per shader. An int that names a sampler is its texture unit.
+ * Throws ValueError for a non-string name or a value of another type. Returns false
+ * when the context is not initialized.
+ */
+function vio_uniform_set(VioContext $context, array $uniforms): VioUniformSet|false {}
+
+/**
+ * Draw a whole list of draws in ONE PHP->C crossing, without per-draw zval work
+ * (VIO_FEATURE_PACKED_SUBMIT). Must be called between vio_begin and vio_end; outside a
+ * frame it warns and returns 0. Returns the number of records drawn.
+ *
+ * $list is a binary string, little endian, built with pack():
+ *
+ *   header  "VvvVV"            'VPK1' as u32 0x314B5056, u16 version = 1, u16 flags = 0,
+ *                              u32 record count, u32 blob length in bytes (multiple of 4)
+ *   record  "CCvvvvvVVVVVgggx12"  56 bytes, `count` of them:
+ *             u8 op                0 mesh draw, 1 instanced with the matrices in the blob,
+ *                                  2 instanced from a storage buffer
+ *             u8 flags             1 gbuffer_write, 2 use_instancing, 4 has_prev, 8 has_params,
+ *                                  16 invalidate_sticky
+ *             u16 mesh_idx         index into $tables['meshes']
+ *             u16 pipeline_idx     $tables['pipelines'], 0xFFFF = keep the bound pipeline
+ *             u16 uniformset_idx   $tables['uniform_sets'], 0xFFFF = none
+ *             u16 texset_idx       $tables['texture_sets'], 0xFFFF = keep the bound textures
+ *             u16 instbuf_idx      $tables['instance_buffers'] (op 2)
+ *             u32 xform_off        25 floats in the blob: model mat4 (column major) then the
+ *                                  mat3 normal matrix (9 floats), 0xFFFFFFFF = none
+ *             u32 prev_off         16 floats (previous model matrix), 0xFFFFFFFF = none;
+ *                                  set exactly when flag has_prev is
+ *             u32 first_instance   op 1: instances skipped at data_off; 0 for ops 0 and 2
+ *             u32 instance_count   ops 1 and 2: >= 1; 0 for op 0
+ *             u32 data_off         op 1: (first_instance + instance_count) * 16 floats from here
+ *             f32 draw_params[3]   written when flag has_params is set
+ *             12 reserved bytes, must be zero
+ *   blob    float32 values ("g*"); EVERY blob offset above counts floats, not bytes
+ *
+ * Total length must equal 16 + count * 56 + blob length. A list that is truncated, has
+ * the wrong count or magic, an index outside its table, an offset that overruns the blob
+ * or reserved bytes that are not zero throws ValueError BEFORE anything is drawn.
+ *
+ * $tables (every key optional, every entry a list; a list index is the position):
+ *   'meshes'           list<VioMesh>
+ *   'pipelines'        list<VioPipeline>
+ *   'uniform_sets'     list<VioUniformSet>
+ *   'texture_sets'     list<array<int, VioTexture>>   texture unit => texture
+ *   'instance_buffers' list<VioBuffer>                storage buffers (vio_storage_buffer), bound at
+ *                                                     binding 0 for read; op 2 needs
+ *                                                     VIO_FEATURE_VERTEX_STORAGE
+ *   'names'            array   the managed uniforms; a key sets the uniform name, null/false skips
+ *                              that uniform. Defaults: model => u_model, normal_matrix =>
+ *                              u_normal_matrix, prev_model => u_prev_model, has_prev => u_has_prev,
+ *                              gbuffer_write => u_gbuffer_write, use_instancing => u_use_instancing,
+ *                              draw_params => u_draw_params
+ * The tables hold no reference beyond the call.
+ *
+ * Each record does what the one-by-one calls do, in this order and through the same code:
+ *   1. vio_bind_pipeline, when pipeline_idx is set and differs from the one this call bound last
+ *   2. vio_bind_texture for every unit of the texture set
+ *   3. vio_set_uniforms for the uniform set
+ *   4. the managed uniforms: model, normal matrix (when xform_off is set), previous model (when
+ *      prev_off is set), has_prev, gbuffer_write and use_instancing (the flag bits, 0 or 1) and,
+ *      with has_params, draw_params (vec3) - all written through vio_set_uniform
+ *   5. vio_draw (op 0), vio_draw_instanced (op 1, matrices at data_off + first_instance * 16) or
+ *      vio_bind_storage_buffer + vio_draw_instanced_from_buffer (op 2)
+ * so the shader's sticky cbuffer ends up byte-identical. On the typed-register backends the
+ * uniform writes are stateless: a value already in the shader's cbuffer shadow is not written
+ * again (invalidate_sticky writes everything of that record regardless and marks the shader's
+ * buffers dirty). Uniforms of a tessellation or geometry stage that the shader names differently
+ * (u_tess_model) are not covered; set them with vio_set_uniform before the call.
+ */
+function vio_submit_packed(VioContext $context, string $list, array $tables): int {}
+/**
  * Record a static draw sequence once (OPEN-ITEMS A38, BUNDLE-PLAN.md). $records
  * are vio_submit_batch records ('mesh' required; 'pipeline', 'textures' =>
  * [slot => VioTexture], 'uniforms' => [name => value] optional); the objects are
  * held by the bundle. A record sets every uniform it relies on: values no
  * record sets are undefined when the bundle plays, and uniforms set between
  * recording and vio_draw_bundle do not change it. A malformed record throws a
- * ValueError naming its index.
+ * ValueError naming its index. Records with 'instance_count' / 'instances' / 'first_instance'
+ * are refused the same way (use vio_submit_batch or vio_submit_packed).
  */
 function vio_bundle(VioContext $context, array $records): VioBundle|false {}
 

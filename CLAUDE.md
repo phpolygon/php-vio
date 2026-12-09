@@ -5,7 +5,7 @@
 Eine PHP C-Extension die GPU-Rendering (OpenGL 3.0–4.6, Vulkan, Metal, Direct3D 11/12),
 Audio, Video-Recording, Streaming und Input in PHP verfügbar macht. Basis-Infrastruktur
 für die PHPolygon Game Engine. Aktuell **v2.30.0**, 280 PHP-Funktionen, 21 Zend-Klassen,
-6 Backends, 315 PHPT-Tests. Releases laufen über semantic-release
+6 Backends, 320 PHPT-Tests. Releases laufen über semantic-release
 (`.github/workflows/release.yml`, Conventional Commits → `CHANGELOG.md`).
 
 ## Grenze zu PHPolygon – die Engine ist die Quelle der Wahrheit
@@ -139,10 +139,11 @@ SHADING_RATE_PRIMITIVE,SHADING_RATE_IMAGE,BINDLESS,MESH_SHADER,RAY_QUERY,RAYTRAC
 mit `-d vio.debug=1` (D3D12-Debug-Layer, Vulkan-Validation): mehrere Befunde zeigten sich nur dort. Die
 Vulkan-Synchronisations-Validierung ist im Layer standardmäßig aus: `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true` setzen.
 
-315 PHPT-Tests, nach Themen in Unterordnern (`run-tests.php` rekursiert):
+320 PHPT-Tests, nach Themen in Unterordnern (`run-tests.php` rekursiert; nächste freie Nummer: 322):
 
 | Ordner | Inhalt |
 |---|---|
+| `tests/render3d/317`–`321` | Gepackte Zeichenliste (`vio_submit_packed` + `vio_uniform_set`, `VIO_FEATURE_PACKED_SUBMIT` = 3D-Pipeline-Fähigkeit, zentral in `vio_ctx_supports_feature`). 317: Parität gegen Einzelaufrufe auf opengl/d3d11/d3d12/vulkan (Pipeline-Wechsel, Textur-Set je Datensatz, klebende Uniform-Deltas, verwaltete Uniforms einzeln, `invalidate_sticky`, vorher gebundene Textur). 318: instanziert aus dem Blob (inkl. `first_instance`) und aus einem Storage-Buffer (`VERTEX_STORAGE`). 319: `vio_submit_batch` beachtet `instance_count`/`instances`/`first_instance` (vorher wurde still EINE Instanz gezeichnet), `vio_bundle` lehnt Instanz-Schlüssel ab. 320: fehlerhafte Listen/Tabellen/Uniform-Sets → `ValueError` vor dem ersten Draw (nichts gezeichnet), außerhalb eines Frames Warnung + 0. 321: Lebensdauer (Objekte nach dem Aufruf freigebbar, auch mitten im Frame) und 1000-Draw-Stress gegen Einzelaufrufe. Metal ist hier nicht testbar (Tests skippen dort ohne Fehler; der Metal-Code wurde nur verschoben, nicht gebaut). |
 | `tests/render3d/309` | sRGB-Texturen (`'srgb' => true`, `VIO_FEATURE_TEXTURE_SRGB`): `vio_texture` (data, file, gespeicherte und erzeugte Mips, Arrays, BC1/BC3/BC7), `vio_texture_ktx2` (sRGB-Container nur mit der Option, UNORM-Container bleibt linear) und `vio_texture_load_async` linearisieren im Sampler (128 → 55), Mips werden linear gefiltert (Schachbrett → 128 statt 55), auch nach `vio_texture_update` + `vio_generate_mipmaps` im und außerhalb eines Frames; Alpha bleibt linear; BC4/BC5, `storage` und sRGB-Cubemaps werden abgelehnt. Läuft zusätzlich auf Hardware-D3D12 (`d3d12_hw`). |
 | `tests/render3d/308` | `vio_mesh` aus Roh-Strings (float32-`vertices`, uint16/uint32-`indices`, `index_type`): rendert wie die Array-Form (verschachteltes Layout, gemischt, unindiziert, Adjacency), falsche Längen, Breiten, Indizes außerhalb des Bereichs und unbrauchbare Layouts → Warnung + `false`. |
 | `tests/render3d/312`, `313` | Ein freigegebenes `VioTexture`, `VioBuffer` oder `VioShader` gibt auf D3D11/D3D12 seinen GPU-Speicher zurück (D3D11 setzte keinen der Slots `destroy_texture_obj` / `destroy_buffer_obj` / `destroy_shader_obj`, D3D12 nur den Textur-Slot; ein D3D11-Kontext mit Shadern hielt dadurch sein Gerät am Leben). Compute-Pipelines halten die gebundenen Buffer und Storage-Images, bis der Slot neu gebunden wird (auf Vulkan/OpenGL zuvor schon falsche Werte nach `unset`), die Fragment-Storage-Slots vergessen freigegebene Buffer. 313: die RT-Pipeline hält ihren gebundenen Buffer. |
@@ -774,7 +775,7 @@ Alle folgen dem gleichen Muster: `zend_object std` als letztes Feld, `Z_VIO_*_P(
 php_vio.c                   # Alle PHP-Funktionen (~9000 Zeilen, monolithisch)
 php_vio.h                   # Module-Globals (default_backend, debug, vsync)
 php_vio_arginfo.h           # Arginfo + Funktionstabelle (generiert aus vio.stub.php)
-vio.stub.php                # PHP-Stubs für IDE-Support (280 Funktionen)
+vio.stub.php                # PHP-Stubs für IDE-Support (283 Funktionen)
 config.m4 / config.w32      # Autotools- bzw. Windows-Build-Konfiguration
 configure.ac                # PHP-freier Autotools-Einstieg (CI-Permutationen)
 CMakeLists.txt              # IDE-Support (CLion/PhpStorm), kein Release-Build
@@ -1158,7 +1159,17 @@ vio_set_uniform($ctx, "u_model", $mat4);   // int|float|array; vio_set_uniforms(
 vio_viewport($ctx, 0, 0, $w, $h);
 vio_draw($ctx, $mesh);
 vio_draw_instanced($ctx, $mesh, $matrices /* array|packed string */, $count);
-vio_submit_batch($ctx, $draws);            // mehrere Draws in einem Call
+vio_submit_batch($ctx, $draws);            // mehrere Draws in einem Call (auch instanziert: instance_count/instances/first_instance)
+// Gepackte Liste (VIO_FEATURE_PACKED_SUBMIT): ein String + Tabellen, ein Call. Format little endian:
+//   Kopf 16 B  pack('VvvVV'): magic 0x314B5056 'VPK1', version 1, flags 0, count, blob_len (Bytes, Vielfaches von 4)
+//   Datensatz 56 B  pack('CCvvvvvVVVVVgggx12'): op (0 Mesh, 1 instanziert aus Blob, 2 instanziert aus Storage-Buffer),
+//     flags (1 gbuffer_write, 2 use_instancing, 4 has_prev, 8 has_params, 16 invalidate_sticky), mesh, pipeline,
+//     uniform_set, texture_set (0xFFFF = keiner / unverändert), instance_buffer, xform_off (25 Floats: mat4+mat3),
+//     prev_off (16), first_instance, instance_count, data_off, draw_params[3], 12 Nullbytes. Offsets zählen Floats im Blob.
+//   Gesamtlänge muss 16 + count*56 + blob_len sein; alles wird vor dem ersten Draw geprüft (ValueError).
+$set = vio_uniform_set($ctx, ['u_tint' => [1,0,0,1]]);   // unveränderlich, einmal geparst, Offsets je Shader lazy
+vio_submit_packed($ctx, $list, ['meshes' => [...], 'pipelines' => [...], 'uniform_sets' => [$set],
+                  'texture_sets' => [[0 => $tex]], 'instance_buffers' => [$buf], 'names' => [...]]);  // gibt count zurück
 vio_draw_3d($ctx);                          // flush_draw_state nach dem 3D-Pass
 
 // Render Targets (Objekt-API + Stack)

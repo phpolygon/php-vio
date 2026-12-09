@@ -460,6 +460,13 @@ typedef enum _vio_feature {
      * sRGB-encoded colour data in a native sRGB format, linearised by the
      * sampler, generated mips filtered in linear space. */
     VIO_FEATURE_TEXTURE_SRGB = 75,
+    /* vio_submit_packed() / vio_uniform_set(): a whole draw list in one call, and
+     * vio_submit_batch() honouring the instance keys of a record. Provided by vio
+     * itself on every backend that has the 3D pipeline (the draws go through the
+     * same cores as vio_draw / vio_draw_instanced), so it equals
+     * VIO_FEATURE_3D_PIPELINE. Op 2 (instances from a storage buffer) additionally
+     * needs VIO_FEATURE_VERTEX_STORAGE. */
+    VIO_FEATURE_PACKED_SUBMIT = 76,
 } vio_feature;
 
 /* vio_begin 'present' (set_frame_present): no option = the backend's old rule. */

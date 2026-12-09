@@ -41,6 +41,11 @@ foreach (['null', 'opengl', 'd3d11', 'd3d12', 'vulkan', 'metal'] as $b) {
         if ($i['supported'] && in_array($name, $emulated[$b] ?? [], true) && !$i['emulated']) $err[] = "$name should be emulated";
         $nEmu += $i['emulated'] ? 1 : 0;
     }
+    /* VIO_FEATURE_PACKED_SUBMIT: vio's own feature (vio_submit_packed + instanced batch records), native
+     * wherever the 3D pipeline is, never emulated, and the function it names exists. */
+    $pk = vio_feature_info($ctx, VIO_FEATURE_PACKED_SUBMIT);
+    if ($pk['supported'] !== vio_supports_feature($ctx, VIO_FEATURE_3D_PIPELINE) || $pk['emulated'] !== false) $err[] = "packed submit " . json_encode($pk);
+    if ($pk['supported'] && (!function_exists('vio_submit_packed') || !function_exists('vio_uniform_set') || !class_exists('VioUniformSet'))) $err[] = "packed submit API missing";
     $u = vio_feature_info($ctx, 99999);
     if ($u !== ['supported' => false, 'emulated' => false, 'method' => null]) $err[] = "unknown feature " . json_encode($u);
     echo "$b: ", $err ? "FAIL\n  " . implode("\n  ", $err) : "OK", "\n";

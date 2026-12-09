@@ -28,6 +28,7 @@ ZEND_TSRMLS_CACHE_DEFINE()
 #include "src/vio_compute_pipeline.h"
 #include "src/vio_acceleration_structure.h"
 #include "src/vio_bundle.h"
+#include "src/vio_uniform_set.h"
 #include "src/vio_rt_pipeline.h"
 #include "src/vio_work_graph.h"
 #include "src/vio_font_face.h"
@@ -1349,6 +1350,9 @@ static int vio_ctx_supports_feature(vio_context_object *ctx, int feature)
 {
     if (!ctx->backend) return 0;
     if (feature == VIO_FEATURE_EXPLICIT_PRESENT) return 1;
+    /* vio_submit_packed runs on the common draw cores: wherever the 3D pipeline is. */
+    if (feature == VIO_FEATURE_PACKED_SUBMIT)
+        return ctx->backend->supports_feature && ctx->backend->supports_feature(VIO_FEATURE_3D_PIPELINE) != 0;
     if (feature == VIO_FEATURE_MULTI_WINDOW) return ctx->backend->create_swapchain && ctx->window && vio_platform_has_windows();
     return ctx->backend->supports_feature && ctx->backend->supports_feature((vio_feature)feature) != 0;
 }
@@ -6522,6 +6526,20 @@ ZEND_FUNCTION(vio_bind_storage_buffer)
                                       element_count, elem_stride);
 }
 
+/* Shared core of vio_draw_instanced_from_buffer, vio_submit_batch and vio_submit_packed:
+ * the storage buffer is already bound (vio_bind_storage_buffer), the caller checked
+ * vio_vertex_storage_supported() and draw_instanced_from_storage, instance_count > 0. */
+static void vio_draw_instanced_storage_core(vio_context_object *ctx, vio_mesh_object *mesh, zend_long instance_count)
+{
+    vio_flush_pending_textures(ctx);
+    vio_apply_mesh_layout(ctx, mesh);
+
+    /* Same cbuffer push + root-CBV bind as vio_draw / vio_draw_instanced. */
+    vio_push_shader_cbuffers(ctx);   /* no-op on OpenGL (no cbuffer_backend) */
+
+    ctx->backend->draw_instanced_from_storage(mesh, (int)instance_count);
+}
+
 ZEND_FUNCTION(vio_draw_instanced_from_buffer)
 {
     zval *ctx_zval;
@@ -6550,13 +6568,7 @@ ZEND_FUNCTION(vio_draw_instanced_from_buffer)
         return;
     }
 
-    vio_flush_pending_textures(ctx);
-    vio_apply_mesh_layout(ctx, mesh);
-
-    /* Same cbuffer push + root-CBV bind as vio_draw / vio_draw_instanced. */
-    vio_push_shader_cbuffers(ctx);   /* no-op on OpenGL (no cbuffer_backend) */
-
-    ctx->backend->draw_instanced_from_storage(mesh, (int)instance_count);
+    vio_draw_instanced_storage_core(ctx, mesh, instance_count);
 }
 
 /* Lazily build a per-shader name -> packed (stage|offset|size) map, then do an
@@ -6866,156 +6878,200 @@ static zend_long vio_uniform_lookup(vio_shader_object *sh, const char *name)
  * into the OpenGL set_uniform path and/or the bound shader's cbuffer at the
  * reflected offset. Extracted so the single + batch entry points write
  * byte-identical state. Caller guarantees ctx is initialized + in_frame. */
-static void vio_apply_uniform(vio_context_object *ctx, const char *name, zval *value_zval)
+/* Marshal a PHP value into the typed form every uniform write works from. The
+ * values that the cbuffer and the OpenGL paths accept are the same, so this is
+ * done once per value (vio_set_uniform) or once per set (vio_uniform_set). */
+static void vio_uvalue_from_zval(vio_uvalue *uv, zval *value_zval)
 {
-    /* Marshal zval -> typed (data, count, type) once, then dispatch via the
-     * backend's set_uniform slot. OpenGL uses it to do the glGetUniformLocation
-     * + glUniform* dance; D3D/Vulkan/Metal also implement set_uniform but with
-     * different semantics (raw cbuffer slot 0), so the per-uniform cbuffer-data
-     * write below is the actual D3D path. The strcmp keeps the two from
-     * stepping on each other until set_uniform is fully unified. */
-    if (ctx->backend->set_uniform && strcmp(ctx->backend->name, "opengl") == 0) {
-        if (Z_TYPE_P(value_zval) == IS_LONG) {
-            int v = (int)Z_LVAL_P(value_zval);
-            ctx->backend->set_uniform(name, &v, 1, VIO_UNIFORM_INT);
-        } else if (Z_TYPE_P(value_zval) == IS_DOUBLE) {
-            float v = (float)Z_DVAL_P(value_zval);
-            ctx->backend->set_uniform(name, &v, 1, VIO_UNIFORM_FLOAT);
-        } else if (Z_TYPE_P(value_zval) == IS_ARRAY) {
-            HashTable *ht = Z_ARRVAL_P(value_zval);
-            zval *first = zend_hash_index_find(ht, 0);
-            if (first && Z_TYPE_P(first) == IS_ARRAY) {
-                /* Nested array → matrix (3x3 or 4x4) */
-                float mat[16];
-                int i = 0;
-                zval *row;
-                ZEND_HASH_FOREACH_VAL(ht, row) {
-                    if (Z_TYPE_P(row) == IS_ARRAY) {
-                        zval *elem;
-                        ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(row), elem) {
-                            if (i < 16) mat[i++] = (float)zval_get_double(elem);
-                        } ZEND_HASH_FOREACH_END();
-                    }
-                } ZEND_HASH_FOREACH_END();
-                if (i == 16) ctx->backend->set_uniform(name, mat, 1, VIO_UNIFORM_MAT4);
-                else if (i == 9) ctx->backend->set_uniform(name, mat, 1, VIO_UNIFORM_MAT3);
-            } else {
-                /* Flat array: vec2/3/4 or flat mat3/4 */
-                float vals[16];
-                int i = 0;
-                zval *elem;
-                ZEND_HASH_FOREACH_VAL(ht, elem) {
-                    if (i < 16) vals[i++] = (float)zval_get_double(elem);
-                } ZEND_HASH_FOREACH_END();
-                switch (i) {
-                    case 2:  ctx->backend->set_uniform(name, vals, 1, VIO_UNIFORM_VEC2); break;
-                    case 3:  ctx->backend->set_uniform(name, vals, 1, VIO_UNIFORM_VEC3); break;
-                    case 4:  ctx->backend->set_uniform(name, vals, 1, VIO_UNIFORM_VEC4); break;
-                    case 9:  ctx->backend->set_uniform(name, vals, 1, VIO_UNIFORM_MAT3); break;
-                    case 16: ctx->backend->set_uniform(name, vals, 1, VIO_UNIFORM_MAT4); break;
+    memset(uv, 0, sizeof(*uv));
+    if (Z_TYPE_P(value_zval) == IS_LONG) {
+        uv->kind = VIO_UV_INT;
+        uv->ival = (int)Z_LVAL_P(value_zval);
+    } else if (Z_TYPE_P(value_zval) == IS_DOUBLE) {
+        uv->kind = VIO_UV_FLOAT;
+        uv->vals[0] = (float)Z_DVAL_P(value_zval);
+    } else if (Z_TYPE_P(value_zval) == IS_ARRAY) {
+        HashTable *ht = Z_ARRVAL_P(value_zval);
+        int i = 0;
+        zval *first = zend_hash_index_find(ht, 0);
+        uv->kind = VIO_UV_ARRAY;
+        if (first && Z_TYPE_P(first) == IS_ARRAY) {
+            /* Nested array -> matrix rows */
+            zval *row;
+            uv->nested = 1;
+            ZEND_HASH_FOREACH_VAL(ht, row) {
+                if (Z_TYPE_P(row) == IS_ARRAY) {
+                    zval *elem;
+                    ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(row), elem) {
+                        if (i < VIO_UVALUE_MAX) uv->vals[i++] = (float)zval_get_double(elem);
+                    } ZEND_HASH_FOREACH_END();
                 }
+            } ZEND_HASH_FOREACH_END();
+        } else {
+            /* Flat array: vec2/3/4 or flat mat3/4 */
+            zval *elem;
+            ZEND_HASH_FOREACH_VAL(ht, elem) {
+                if (i < VIO_UVALUE_MAX) uv->vals[i++] = (float)zval_get_double(elem);
+            } ZEND_HASH_FOREACH_END();
+        }
+        uv->count = i;
+    }
+}
+
+/* OpenGL write half: uniforms are program-wide state set by name. */
+static void vio_apply_uvalue_gl(vio_context_object *ctx, const char *name, const vio_uvalue *uv)
+{
+    if (!ctx->backend->set_uniform) return;
+    switch (uv->kind) {
+    case VIO_UV_INT: {
+        int v = uv->ival;
+        ctx->backend->set_uniform(name, &v, 1, VIO_UNIFORM_INT);
+        break;
+    }
+    case VIO_UV_FLOAT:
+        ctx->backend->set_uniform(name, &uv->vals[0], 1, VIO_UNIFORM_FLOAT);
+        break;
+    case VIO_UV_ARRAY:
+        if (uv->nested) {
+            if (uv->count == 16) ctx->backend->set_uniform(name, uv->vals, 1, VIO_UNIFORM_MAT4);
+            else if (uv->count == 9) ctx->backend->set_uniform(name, uv->vals, 1, VIO_UNIFORM_MAT3);
+        } else {
+            switch (uv->count) {
+                case 2:  ctx->backend->set_uniform(name, uv->vals, 1, VIO_UNIFORM_VEC2); break;
+                case 3:  ctx->backend->set_uniform(name, uv->vals, 1, VIO_UNIFORM_VEC3); break;
+                case 4:  ctx->backend->set_uniform(name, uv->vals, 1, VIO_UNIFORM_VEC4); break;
+                case 9:  ctx->backend->set_uniform(name, uv->vals, 1, VIO_UNIFORM_MAT3); break;
+                case 16: ctx->backend->set_uniform(name, uv->vals, 1, VIO_UNIFORM_MAT4); break;
             }
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+/* Where `name` lives in `sh`: the O(1) lookup of vio_uniform_lookup plus, for an int
+ * value, the sampler of that name (its int is a texture unit, see below). */
+static void vio_uresolve(vio_shader_object *sh, const char *name, int want_sampler, vio_uresolved *r)
+{
+    r->found = 0;
+    r->stage = VIO_STAGE_VERTEX;
+    r->offset = 0;
+    r->size = 0;
+    r->sampler = -1;
+    if (want_sampler) {
+        for (int s = 0; s < sh->sampler_count; s++) {
+            if (strcmp(sh->sampler_names[s], name) == 0) { r->sampler = s; break; }
+        }
+    }
+    zend_long enc = vio_uniform_lookup(sh, name);
+    if (enc) {
+        r->found = 1;
+        r->stage = VIO_UNIFORM_STAGE(enc);
+        r->offset = VIO_UNIFORM_OFFSET(enc);
+        r->size = VIO_UNIFORM_SIZE(enc);
+    }
+}
+
+/* Typed-register write half: the int of a sampler uniform is a GL texture unit
+ * (rebuild the unit -> sampler map vio_bind_texture resolves against), then the
+ * value's bytes go into the stage's cbuffer shadow at the reflected offset.
+ * `force` writes and marks the buffer dirty unconditionally (vio_set_uniform);
+ * otherwise the bytes are compared with the shadow first and only a difference
+ * is written, which leaves the buffer clean (and the D3D11/Vulkan upload away)
+ * for a value that is already there (vio_submit_packed). The bytes are the
+ * same either way. */
+static void vio_apply_uvalue_cb(vio_shader_object *sh, const vio_uvalue *uv, const vio_uresolved *r, int force)
+{
+    /* Check if this is a sampler uniform (int value = GL texture unit).
+     * Build GL-slot -> HLSL-binding remap for vio_bind_texture. */
+    if (uv->kind == VIO_UV_INT && r->sampler >= 0) {
+        int gl_slot = uv->ival;
+        int s = r->sampler;
+        if (gl_slot >= 0 && gl_slot < sh->unit_count) {
+            vio_shader_unit_reserve(sh, gl_slot + 1);
+            /* The sampler leaves its old unit (a stale entry routed that
+             * unit's texture into this sampler after a move). */
+            for (int u = 0; u < sh->gl_to_hlsl_cap; u++) if (sh->gl_to_hlsl_sampler[u] == s) sh->gl_to_hlsl_sampler[u] = -1;
+            sh->gl_to_hlsl_sampler[gl_slot] = s;  /* HLSL binding = index */
+            sh->sampler_unit[s] = gl_slot;
         }
     }
 
+    if (!r->found) return;
+    int stage = r->stage;
+    int offset = r->offset;
+    int max_size = r->size;
+    unsigned char *base = NULL;
+    int cap = 0;
+    if (stage == VIO_STAGE_VERTEX)        { base = sh->cbuffer_data; cap = sh->cbuffer_total_size; }
+    else if (stage == VIO_STAGE_FRAGMENT) { base = sh->frag_cbuffer_data; cap = sh->frag_cbuffer_total_size; }
+    else if (stage >= VIO_STAGE_GEOMETRY && VIO_EXTRA_STAGE_INDEX(stage) < VIO_EXTRA_STAGE_COUNT
+             && sh->stage_cb[VIO_EXTRA_STAGE_INDEX(stage)]) {
+        base = sh->stage_cb[VIO_EXTRA_STAGE_INDEX(stage)]->data;
+        cap = sh->stage_cb[VIO_EXTRA_STAGE_INDEX(stage)]->total_size;
+    }
+    if (!(base && offset >= 0 && offset + max_size <= cap)) return;
+    unsigned char *dst = base + offset;
+
+    unsigned char bytes[64];
+    int n = 0;
+    if (uv->kind == VIO_UV_INT) {
+        int v = uv->ival;
+        if (max_size >= (int)sizeof(int)) { memcpy(bytes, &v, sizeof(int)); n = (int)sizeof(int); }
+    } else if (uv->kind == VIO_UV_FLOAT) {
+        if (max_size >= (int)sizeof(float)) { memcpy(bytes, &uv->vals[0], sizeof(float)); n = (int)sizeof(float); }
+    } else if (uv->kind == VIO_UV_ARRAY) {
+        /* mat3 special case: HLSL cbuffer pads each row to 16 bytes.
+         * 9 floats (36 bytes) must become 12 floats (48 bytes) with
+         * 4-byte padding after every 3 floats. */
+        if (uv->count == 9 && max_size >= 48) {
+            float padded[12];
+            padded[0]  = uv->vals[0]; padded[1]  = uv->vals[1]; padded[2]  = uv->vals[2]; padded[3]  = 0.0f;
+            padded[4]  = uv->vals[3]; padded[5]  = uv->vals[4]; padded[6]  = uv->vals[5]; padded[7]  = 0.0f;
+            padded[8]  = uv->vals[6]; padded[9]  = uv->vals[7]; padded[10] = uv->vals[8]; padded[11] = 0.0f;
+            memcpy(bytes, padded, 48);
+            n = 48;
+        } else {
+            n = uv->count * (int)sizeof(float);
+            if (n > max_size) n = max_size;
+            memcpy(bytes, uv->vals, (size_t)n);
+        }
+    }
+
+    if (!force && (n <= 0 || memcmp(dst, bytes, (size_t)n) == 0)) return;
+    if (n > 0) memcpy(dst, bytes, (size_t)n);
+
+    if (stage == VIO_STAGE_VERTEX) {
+        sh->cbuffer_dirty = 1;
+    } else if (stage == VIO_STAGE_FRAGMENT) {
+        sh->frag_cbuffer_dirty = 1;
+    } else {
+        sh->stage_cb[VIO_EXTRA_STAGE_INDEX(stage)]->dirty = 1;
+    }
+}
+
+static void vio_apply_uniform(vio_context_object *ctx, const char *name, zval *value_zval)
+{
+    vio_uvalue uv;
+    vio_uvalue_from_zval(&uv, value_zval);
+
+    /* OpenGL: dispatch via the backend's set_uniform (glGetUniformLocation +
+     * glUniform*). D3D/Vulkan/Metal also implement set_uniform but with
+     * different semantics (raw cbuffer slot 0), so their per-uniform cbuffer
+     * write below is the actual path. The strcmp keeps the two from stepping
+     * on each other until set_uniform is fully unified. */
+    if (strcmp(ctx->backend->name, "opengl") == 0) {
+        vio_apply_uvalue_gl(ctx, name, &uv);
+        return;
+    }
+
     /* Backend uniform setting: write into shader's cbuffer_data at correct offset */
-    if (strcmp(ctx->backend->name, "opengl") != 0 && ctx->bound_shader_object) {
+    if (ctx->bound_shader_object) {
         vio_shader_object *sh = (vio_shader_object *)ctx->bound_shader_object;
-
-        /* Check if this is a sampler uniform (int value = GL texture unit).
-         * Build GL-slot -> HLSL-binding remap for vio_bind_texture. */
-        if (Z_TYPE_P(value_zval) == IS_LONG) {
-            int gl_slot = (int)Z_LVAL_P(value_zval);
-            for (int s = 0; s < sh->sampler_count; s++) {
-                if (strcmp(sh->sampler_names[s], name) == 0) {
-                    if (gl_slot >= 0 && gl_slot < sh->unit_count) {
-                        vio_shader_unit_reserve(sh, gl_slot + 1);
-                        /* The sampler leaves its old unit (a stale entry routed that
-                         * unit's texture into this sampler after a move). */
-                        for (int u = 0; u < sh->gl_to_hlsl_cap; u++) if (sh->gl_to_hlsl_sampler[u] == s) sh->gl_to_hlsl_sampler[u] = -1;
-                        sh->gl_to_hlsl_sampler[gl_slot] = s;  /* HLSL binding = index */
-                        sh->sampler_unit[s] = gl_slot;
-                    }
-                    break;
-                }
-            }
-        }
-
-        /* O(1) name -> (stage, offset, size) lookup (built once per shader),
-         * replacing the former linear strcmp scan over both uniform arrays. */
-        unsigned char *dst = NULL;
-        int max_size = 0;
-        int stage = VIO_STAGE_VERTEX;
-
-        zend_long enc = vio_uniform_lookup(sh, name);
-        if (enc) {
-            stage = VIO_UNIFORM_STAGE(enc);
-            int offset = VIO_UNIFORM_OFFSET(enc);
-            max_size = VIO_UNIFORM_SIZE(enc);
-            unsigned char *base = NULL;
-            int cap = 0;
-            if (stage == VIO_STAGE_VERTEX)        { base = sh->cbuffer_data; cap = sh->cbuffer_total_size; }
-            else if (stage == VIO_STAGE_FRAGMENT) { base = sh->frag_cbuffer_data; cap = sh->frag_cbuffer_total_size; }
-            else if (stage >= VIO_STAGE_GEOMETRY && VIO_EXTRA_STAGE_INDEX(stage) < VIO_EXTRA_STAGE_COUNT
-                     && sh->stage_cb[VIO_EXTRA_STAGE_INDEX(stage)]) {
-                base = sh->stage_cb[VIO_EXTRA_STAGE_INDEX(stage)]->data;
-                cap = sh->stage_cb[VIO_EXTRA_STAGE_INDEX(stage)]->total_size;
-            }
-            if (base && offset >= 0 && offset + max_size <= cap) dst = base + offset;
-        }
-
-        if (dst) {
-            if (Z_TYPE_P(value_zval) == IS_LONG) {
-                int v = (int)Z_LVAL_P(value_zval);
-                if (max_size >= (int)sizeof(int)) memcpy(dst, &v, sizeof(int));
-            } else if (Z_TYPE_P(value_zval) == IS_DOUBLE) {
-                float v = (float)Z_DVAL_P(value_zval);
-                if (max_size >= (int)sizeof(float)) memcpy(dst, &v, sizeof(float));
-            } else if (Z_TYPE_P(value_zval) == IS_ARRAY) {
-                float vals[16];
-                int i = 0;
-                HashTable *ht = Z_ARRVAL_P(value_zval);
-                zval *first = zend_hash_index_find(ht, 0);
-                if (first && Z_TYPE_P(first) == IS_ARRAY) {
-                    zval *row;
-                    ZEND_HASH_FOREACH_VAL(ht, row) {
-                        if (Z_TYPE_P(row) == IS_ARRAY) {
-                            zval *elem;
-                            ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(row), elem) {
-                                if (i < 16) vals[i++] = (float)zval_get_double(elem);
-                            } ZEND_HASH_FOREACH_END();
-                        }
-                    } ZEND_HASH_FOREACH_END();
-                } else {
-                    zval *elem;
-                    ZEND_HASH_FOREACH_VAL(ht, elem) {
-                        if (i < 16) vals[i++] = (float)zval_get_double(elem);
-                    } ZEND_HASH_FOREACH_END();
-                }
-                /* mat3 special case: HLSL cbuffer pads each row to 16 bytes.
-                 * 9 floats (36 bytes) must become 12 floats (48 bytes) with
-                 * 4-byte padding after every 3 floats. */
-                if (i == 9 && max_size >= 48) {
-                    float padded[12];
-                    padded[0]  = vals[0]; padded[1]  = vals[1]; padded[2]  = vals[2]; padded[3]  = 0.0f;
-                    padded[4]  = vals[3]; padded[5]  = vals[4]; padded[6]  = vals[5]; padded[7]  = 0.0f;
-                    padded[8]  = vals[6]; padded[9]  = vals[7]; padded[10] = vals[8]; padded[11] = 0.0f;
-                    memcpy(dst, padded, 48);
-                } else {
-                    int copy_size = (int)(i * sizeof(float));
-                    if (copy_size > max_size) copy_size = max_size;
-                    memcpy(dst, vals, copy_size);
-                }
-            }
-
-            if (stage == VIO_STAGE_VERTEX) {
-                sh->cbuffer_dirty = 1;
-            } else if (stage == VIO_STAGE_FRAGMENT) {
-                sh->frag_cbuffer_dirty = 1;
-            } else {
-                sh->stage_cb[VIO_EXTRA_STAGE_INDEX(stage)]->dirty = 1;
-            }
-        }
+        vio_uresolved r;
+        vio_uresolve(sh, name, uv.kind == VIO_UV_INT, &r);
+        vio_apply_uvalue_cb(sh, &uv, &r, 1);
     }
 }
 
@@ -7073,6 +7129,51 @@ ZEND_FUNCTION(vio_set_uniforms)
     } ZEND_HASH_FOREACH_END();
 }
 
+static int vio_resolve_instance_data(zval *matrices_zval, zend_long instance_count,
+                                     const float **out_data, size_t *out_size, float **out_allocated);
+static void vio_draw_instanced_core(vio_context_object *ctx, vio_mesh_object *mesh,
+                                    const float *mat_data, size_t mat_size, zend_long instance_count);
+
+/* A vio_submit_batch record with 'instance_count': one instanced draw, through the
+ * same cores as vio_draw_instanced / vio_draw_instanced_from_buffer.
+ *   'instance_count' => int   instances to draw (<= 0 draws nothing, like vio_draw_instanced)
+ *   'instances'      => string|array   packed mat4s (16 floats each) as vio_draw_instanced takes
+ *                       them; without it the instances come from the storage buffer bound with
+ *                       vio_bind_storage_buffer (VIO_FEATURE_VERTEX_STORAGE)
+ *   'first_instance' => int   >= 0: instances to skip in 'instances'; must be 0 for a storage buffer
+ * (Earlier versions ignored these keys and drew ONE instance.) */
+static void vio_submit_record_instanced(vio_context_object *ctx, vio_mesh_object *mesh, HashTable *r, zval *icz)
+{
+    zend_long count = zval_get_long(icz);
+    if (count <= 0) return;
+    zval *fz = zend_hash_str_find(r, "first_instance", sizeof("first_instance") - 1);
+    zend_long first = fz ? zval_get_long(fz) : 0;
+    if (first < 0 || count > INT_MAX || first > INT_MAX) {
+        zend_value_error("vio_submit_batch(): 'instance_count' / 'first_instance' out of range");
+        return;
+    }
+    if (vio_bound_shader_is_mesh(ctx, "vio_submit_batch")) return;
+
+    zval *iz = zend_hash_str_find(r, "instances", sizeof("instances") - 1);
+    if (iz) {
+        const float *mat_data = NULL;
+        size_t mat_size = 0;
+        float *allocated = NULL;
+        if (vio_resolve_instance_data(iz, first + count, &mat_data, &mat_size, &allocated) != 0) return;
+        vio_draw_instanced_core(ctx, mesh, mat_data + (size_t)first * 16, (size_t)count * 64, count);
+        if (allocated) efree(allocated);
+        return;
+    }
+    if (first != 0) {
+        zend_value_error("vio_submit_batch(): 'first_instance' needs 'instances'; a storage buffer starts at instance 0");
+        return;
+    }
+    if (!vio_vertex_storage_supported(ctx) || !ctx->backend->draw_instanced_from_storage) {
+        php_error_docref(NULL, E_NOTICE, "vio_submit_batch: vertex storage not supported on this backend");
+        return;
+    }
+    vio_draw_instanced_storage_core(ctx, mesh, count);
+}
 /* Batched draw submission: ONE PHP->C crossing for an ordered list of draws.
  * Each element of $draws is an associative array describing one draw:
  *
@@ -7084,6 +7185,8 @@ ZEND_FUNCTION(vio_set_uniforms)
  *     'textures' => [ slot => VioTexture ],  // optional; GL slot => texture
  *     'uniforms' => [ 'u_name' => value ],   // optional; per-draw + on-change
  *                                            //   material uniform deltas
+ *     'instance_count' => int,               // optional; an instanced draw (see
+ *     'instances' / 'first_instance'         //   vio_submit_record_instanced)
  *   ]
  *
  * Records are processed STRICTLY in array order, so the bound shader's sticky
@@ -7190,9 +7293,15 @@ ZEND_FUNCTION(vio_submit_batch)
         if (mz && Z_TYPE_P(mz) == IS_OBJECT &&
             instanceof_function(Z_OBJCE_P(mz), vio_mesh_ce)) {
             vio_mesh_object *mesh = Z_VIO_MESH_P(mz);
-            vio_submit_one(ctx, mesh);
+            zval *icz = zend_hash_str_find(r, "instance_count", sizeof("instance_count") - 1);
+            if (icz) {
+                vio_submit_record_instanced(ctx, mesh, r, icz);
+            } else {
+                vio_submit_one(ctx, mesh);
+            }
         }
         /* -------------------------------------------------------------------- */
+        if (EG(exception)) break;
     } ZEND_HASH_FOREACH_END();
 }
 
@@ -7208,6 +7317,12 @@ static int vio_bundle_parse_record(vio_bundle_record *r, zval *rec, zend_ulong i
         return -1;
     }
     HashTable *h = Z_ARRVAL_P(rec);
+    if (zend_hash_str_exists(h, "instance_count", sizeof("instance_count") - 1)
+        || zend_hash_str_exists(h, "instances", sizeof("instances") - 1)
+        || zend_hash_str_exists(h, "first_instance", sizeof("first_instance") - 1)) {
+        zend_value_error("vio_bundle(): record %lu: instanced records are not supported (use vio_submit_batch or vio_submit_packed)", (unsigned long)index);
+        return -1;
+    }
     zval *mz = zend_hash_str_find(h, "mesh", sizeof("mesh") - 1);
     if (!mz || Z_TYPE_P(mz) != IS_OBJECT || !instanceof_function(Z_OBJCE_P(mz), vio_mesh_ce)) {
         zend_value_error("vio_bundle(): record %lu needs a VioMesh under 'mesh'", (unsigned long)index);
@@ -14059,6 +14174,7 @@ static void vio_register_constants(int module_number)
     REGISTER_LONG_CONSTANT("VIO_FEATURE_MULTI_WINDOW", VIO_FEATURE_MULTI_WINDOW, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_FEATURE_DEPTH_STORAGE", VIO_FEATURE_DEPTH_STORAGE, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_FEATURE_TEXTURE_SRGB", VIO_FEATURE_TEXTURE_SRGB, CONST_CS | CONST_PERSISTENT);
+    REGISTER_LONG_CONSTANT("VIO_FEATURE_PACKED_SUBMIT", VIO_FEATURE_PACKED_SUBMIT, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_UPSCALER_FSR3", VIO_UPSCALER_FSR3, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_UPSCALER_DLSS", VIO_UPSCALER_DLSS, CONST_CS | CONST_PERSISTENT);
     REGISTER_LONG_CONSTANT("VIO_UPSCALER_XESS", VIO_UPSCALER_XESS, CONST_CS | CONST_PERSISTENT);
@@ -14960,43 +15076,16 @@ static int vio_resolve_instance_data(zval *matrices_zval, zend_long instance_cou
     return -1;
 }
 
-ZEND_FUNCTION(vio_draw_instanced)
+/* Shared instanced draw core: ONE draw of `instance_count` instances whose model
+ * matrices (16 floats each, mat_size bytes) are at mat_data. Extracted verbatim from
+ * vio_draw_instanced so the single call, vio_submit_batch and vio_submit_packed issue
+ * the same commands on every backend. Caller guarantees ctx is initialized + in_frame,
+ * a non-mesh pipeline, instance_count > 0 and mat_size == instance_count * 64. */
+static void vio_draw_instanced_core(vio_context_object *ctx, vio_mesh_object *mesh,
+                                    const float *mat_data, size_t mat_size, zend_long instance_count)
 {
-    zval *ctx_zval;
-    zval *mesh_zval;
-    zval *matrices_zval;
-    zend_long instance_count;
-
-    ZEND_PARSE_PARAMETERS_START(4, 4)
-        Z_PARAM_OBJECT_OF_CLASS(ctx_zval, vio_context_ce)
-        Z_PARAM_OBJECT_OF_CLASS(mesh_zval, vio_mesh_ce)
-        Z_PARAM_ZVAL(matrices_zval)
-        Z_PARAM_LONG(instance_count)
-    ZEND_PARSE_PARAMETERS_END();
-
-    vio_context_object *ctx = Z_VIO_CONTEXT_P(ctx_zval);
-    vio_mesh_object *mesh = Z_VIO_MESH_P(mesh_zval);
-
-    if (!ctx->initialized || !ctx->in_frame) {
-        php_error_docref(NULL, E_WARNING, "Must call vio_draw_instanced between vio_begin and vio_end");
-        return;
-    }
-    if (vio_bound_shader_is_mesh(ctx, "vio_draw_instanced")) return;
-
-    if (instance_count <= 0) {
-        return;
-    }
     vio_flush_pending_textures(ctx);
     vio_apply_mesh_layout(ctx, mesh);
-
-    /* Resolve matrix data (fast binary or slow array path) */
-    const float *mat_data = NULL;
-    size_t mat_size = 0;
-    float *allocated = NULL;
-
-    if (vio_resolve_instance_data(matrices_zval, instance_count, &mat_data, &mat_size, &allocated) != 0) {
-        return;
-    }
 
     if (ctx->backend->draw_mesh_instanced) {
         if (ctx->backend->push_cbuffers) vio_push_shader_cbuffers(ctx);   /* Vulkan: per-draw uniform upload */
@@ -15029,7 +15118,6 @@ ZEND_FUNCTION(vio_draw_instanced)
 
                 HRESULT hr = ID3D11Device_CreateBuffer(vio_d3d11.device, &bd, NULL, &vio_d3d11.draw_instance_buf);
                 if (FAILED(hr)) {
-                    if (allocated) efree(allocated);
                     return;
                 }
                 vio_d3d11.draw_instance_buf_capacity = byte_size;
@@ -15120,7 +15208,6 @@ ZEND_FUNCTION(vio_draw_instanced)
             if (instance_gpu == 0) {
                 /* Slice exhausted (or heap unavailable): skip rather than draw
                  * with another draw's matrices. Heap grows at next begin_frame. */
-                if (allocated) efree(allocated);
                 return;
             }
 
@@ -15240,7 +15327,676 @@ ZEND_FUNCTION(vio_draw_instanced)
 
     }
 
+}
+
+ZEND_FUNCTION(vio_draw_instanced)
+{
+    zval *ctx_zval;
+    zval *mesh_zval;
+    zval *matrices_zval;
+    zend_long instance_count;
+
+    ZEND_PARSE_PARAMETERS_START(4, 4)
+        Z_PARAM_OBJECT_OF_CLASS(ctx_zval, vio_context_ce)
+        Z_PARAM_OBJECT_OF_CLASS(mesh_zval, vio_mesh_ce)
+        Z_PARAM_ZVAL(matrices_zval)
+        Z_PARAM_LONG(instance_count)
+    ZEND_PARSE_PARAMETERS_END();
+
+    vio_context_object *ctx = Z_VIO_CONTEXT_P(ctx_zval);
+    vio_mesh_object *mesh = Z_VIO_MESH_P(mesh_zval);
+
+    if (!ctx->initialized || !ctx->in_frame) {
+        php_error_docref(NULL, E_WARNING, "Must call vio_draw_instanced between vio_begin and vio_end");
+        return;
+    }
+    if (vio_bound_shader_is_mesh(ctx, "vio_draw_instanced")) return;
+
+    if (instance_count <= 0) {
+        return;
+    }
+
+    /* Resolve matrix data (fast binary or slow array path) */
+    const float *mat_data = NULL;
+    size_t mat_size = 0;
+    float *allocated = NULL;
+
+    if (vio_resolve_instance_data(matrices_zval, instance_count, &mat_data, &mat_size, &allocated) != 0) {
+        return;
+    }
+
+    vio_draw_instanced_core(ctx, mesh, mat_data, mat_size, instance_count);
+
     if (allocated) efree(allocated);
+}
+
+/* ── Packed draw list (vio_uniform_set, vio_submit_packed) ───────────────────
+ *
+ * vio_uniform_set($ctx, ['u_name' => value, ...]) marshals the values once into an
+ * immutable VioUniformSet. vio_submit_packed($ctx, $list, $tables) then draws a whole
+ * list of records, each naming objects of $tables by index, with ONE PHP->C crossing
+ * and no per-draw zval work. Every record runs the same cores as the one-by-one calls
+ * (vio_bind_pipeline_core, vio_bind_texture_internal, the uniform write half shared
+ * with vio_set_uniform, vio_submit_one / vio_draw_instanced_core /
+ * vio_draw_instanced_storage_core), so every backend - Metal included - takes the same
+ * path. Layout (little endian, see vio.stub.php for the pack() format):
+ *
+ *   header  16 bytes  u32 magic 'VPK1' (0x314B5056), u16 version = 1, u16 flags = 0,
+ *                     u32 count, u32 blob_len (bytes, multiple of 4)
+ *   records 56 bytes each, `count` of them
+ *   blob    blob_len bytes of float32; every blob offset below counts FLOATS
+ *
+ *   record  off  0 u8  op          0 mesh draw, 1 instanced (matrices in the blob),
+ *                                  2 instanced (storage buffer from $tables['instance_buffers'])
+ *               1 u8  flags       1 gbuffer_write, 2 use_instancing, 4 has_prev, 8 has_params,
+ *                                 16 invalidate_sticky
+ *               2 u16 mesh_idx
+ *               4 u16 pipeline_idx   0xFFFF = keep the bound pipeline
+ *               6 u16 uniformset_idx 0xFFFF = none
+ *               8 u16 texset_idx     0xFFFF = keep the bound textures
+ *              10 u16 instbuf_idx    op 2 only
+ *              12 u32 xform_off      25 floats (mat4 + mat3 normal matrix), 0xFFFFFFFF = none
+ *              16 u32 prev_off       16 floats (previous model matrix), 0xFFFFFFFF = none
+ *              20 u32 first_instance op 1: instances skipped at data_off; 0 for op 0 and op 2
+ *              24 u32 instance_count op 1, 2: >= 1; 0 for op 0
+ *              28 u32 data_off       op 1: (first_instance + instance_count) * 16 floats from here
+ *              32 f32 draw_params[3]
+ *              44 12 reserved bytes, must be zero
+ *
+ * Per record, in this order: pipeline (on change), texture set, uniform set, then the
+ * managed uniforms (model matrix, normal matrix, previous model, has_prev, gbuffer_write,
+ * use_instancing, draw_params), then the draw. All uniform writes are stateless: the new
+ * bytes are compared with the shader's cbuffer shadow and written only on a difference
+ * (invalidate_sticky writes them regardless and marks the shader's buffers dirty).
+ * The whole list is validated before the first draw: a malformed list throws a
+ * ValueError and draws nothing. */
+
+#define VPK_MAGIC        0x314B5056u
+#define VPK_VERSION      1u
+#define VPK_HEADER_SIZE  16u
+#define VPK_RECORD_SIZE  56u
+#define VPK_NONE16       0xFFFFu
+#define VPK_NONE32       0xFFFFFFFFu
+#define VPK_MAX_TABLE    0xFFFEu
+
+#define VPK_OP_MESH      0
+#define VPK_OP_BLOB      1
+#define VPK_OP_BUFFER    2
+
+#define VPK_F_GBUFFER_WRITE     0x01
+#define VPK_F_USE_INSTANCING    0x02
+#define VPK_F_HAS_PREV          0x04
+#define VPK_F_HAS_PARAMS        0x08
+#define VPK_F_INVALIDATE_STICKY 0x10
+#define VPK_F_ALL               0x1F
+
+enum {
+    VPK_N_MODEL = 0, VPK_N_NORMAL, VPK_N_PREV_MODEL, VPK_N_HAS_PREV,
+    VPK_N_GBUFFER_WRITE, VPK_N_USE_INSTANCING, VPK_N_DRAW_PARAMS, VPK_N_COUNT
+};
+/* Keys of $tables['names'] and the uniform each one defaults to. */
+static const char *const vpk_name_keys[VPK_N_COUNT] = {
+    "model", "normal_matrix", "prev_model", "has_prev", "gbuffer_write", "use_instancing", "draw_params"
+};
+static const char *const vpk_default_names[VPK_N_COUNT] = {
+    "u_model", "u_normal_matrix", "u_prev_model", "u_has_prev", "u_gbuffer_write", "u_use_instancing", "u_draw_params"
+};
+
+static inline uint16_t vpk_u16(const unsigned char *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+static inline uint32_t vpk_u32(const unsigned char *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static inline float vpk_f32(const unsigned char *p)
+{
+    uint32_t u = vpk_u32(p);
+    float f;
+    memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
+typedef struct _vpk_texset {
+    uint32_t              count;
+    int                  *slots;
+    vio_texture_object  **tex;
+} vpk_texset;
+
+typedef struct _vpk_tables {
+    vio_mesh_object        **meshes;   uint32_t n_meshes;
+    vio_pipeline_object    **pipes;    uint32_t n_pipes;
+    vio_uniform_set_object **usets;    uint32_t n_usets;
+    vpk_texset              *texsets;  uint32_t n_texsets;
+    vio_buffer_object      **ibufs;    uint32_t n_ibufs;
+    const char              *names[VPK_N_COUNT];   /* NULL = do not write this managed uniform */
+} vpk_tables;
+
+static void vpk_tables_free(vpk_tables *t)
+{
+    if (t->meshes) efree(t->meshes);
+    if (t->pipes) efree(t->pipes);
+    if (t->usets) efree(t->usets);
+    if (t->texsets) {
+        for (uint32_t i = 0; i < t->n_texsets; i++) {
+            if (t->texsets[i].slots) efree(t->texsets[i].slots);
+            if (t->texsets[i].tex) efree(t->texsets[i].tex);
+        }
+        efree(t->texsets);
+    }
+    if (t->ibufs) efree(t->ibufs);
+    memset(t, 0, sizeof(*t));
+}
+
+/* $tables[$key]: absent -> NULL; present but not a list -> ValueError. */
+static int vpk_table_list(HashTable *tables, const char *key, HashTable **out)
+{
+    zval *z = zend_hash_str_find(tables, key, strlen(key));
+    *out = NULL;
+    if (!z) return 0;
+    if (Z_TYPE_P(z) != IS_ARRAY || !zend_array_is_list(Z_ARRVAL_P(z))) {
+        zend_value_error("vio_submit_packed(): tables['%s'] must be a list", key);
+        return -1;
+    }
+    if (zend_hash_num_elements(Z_ARRVAL_P(z)) > VPK_MAX_TABLE) {
+        zend_value_error("vio_submit_packed(): tables['%s'] has more than %u entries", key, (unsigned)VPK_MAX_TABLE);
+        return -1;
+    }
+    *out = Z_ARRVAL_P(z);
+    return 0;
+}
+
+/* Resolve $tables into C arrays. Nothing is retained: the caller's array keeps every
+ * object alive for the duration of the call. Returns -1 with a ValueError pending. */
+static int vpk_tables_build(vio_context_object *ctx, HashTable *tables, vpk_tables *t)
+{
+    HashTable *ht;
+    zval *z;
+    uint32_t n;
+    memset(t, 0, sizeof(*t));
+    for (int i = 0; i < VPK_N_COUNT; i++) t->names[i] = vpk_default_names[i];
+
+    if ((z = zend_hash_str_find(tables, "names", sizeof("names") - 1)) != NULL) {
+        if (Z_TYPE_P(z) != IS_ARRAY) {
+            zend_value_error("vio_submit_packed(): tables['names'] must be an array");
+            return -1;
+        }
+        for (int i = 0; i < VPK_N_COUNT; i++) {
+            zval *nz = zend_hash_str_find(Z_ARRVAL_P(z), vpk_name_keys[i], strlen(vpk_name_keys[i]));
+            if (!nz) continue;
+            if (Z_TYPE_P(nz) == IS_NULL || Z_TYPE_P(nz) == IS_FALSE) { t->names[i] = NULL; continue; }
+            if (Z_TYPE_P(nz) != IS_STRING || Z_STRLEN_P(nz) == 0 || memchr(Z_STRVAL_P(nz), '\0', Z_STRLEN_P(nz))) {
+                zend_value_error("vio_submit_packed(): tables['names']['%s'] must be a non-empty string, null or false", vpk_name_keys[i]);
+                return -1;
+            }
+            t->names[i] = Z_STRVAL_P(nz);
+        }
+    }
+
+    if (vpk_table_list(tables, "meshes", &ht) != 0) return -1;
+    if (ht) {
+        n = zend_hash_num_elements(ht);
+        t->meshes = n ? safe_emalloc(n, sizeof(*t->meshes), 0) : NULL;
+        ZEND_HASH_FOREACH_VAL(ht, z) {
+            if (Z_TYPE_P(z) != IS_OBJECT || !instanceof_function(Z_OBJCE_P(z), vio_mesh_ce)) {
+                zend_value_error("vio_submit_packed(): tables['meshes'][%u] is not a VioMesh", (unsigned)t->n_meshes);
+                return -1;
+            }
+            t->meshes[t->n_meshes++] = Z_VIO_MESH_P(z);
+        } ZEND_HASH_FOREACH_END();
+    }
+
+    if (vpk_table_list(tables, "pipelines", &ht) != 0) return -1;
+    if (ht) {
+        n = zend_hash_num_elements(ht);
+        t->pipes = n ? safe_emalloc(n, sizeof(*t->pipes), 0) : NULL;
+        ZEND_HASH_FOREACH_VAL(ht, z) {
+            if (Z_TYPE_P(z) != IS_OBJECT || !instanceof_function(Z_OBJCE_P(z), vio_pipeline_ce)
+                || !Z_VIO_PIPELINE_P(z)->valid) {
+                zend_value_error("vio_submit_packed(): tables['pipelines'][%u] is not a valid VioPipeline", (unsigned)t->n_pipes);
+                return -1;
+            }
+            t->pipes[t->n_pipes++] = Z_VIO_PIPELINE_P(z);
+        } ZEND_HASH_FOREACH_END();
+    }
+
+    if (vpk_table_list(tables, "uniform_sets", &ht) != 0) return -1;
+    if (ht) {
+        n = zend_hash_num_elements(ht);
+        t->usets = n ? safe_emalloc(n, sizeof(*t->usets), 0) : NULL;
+        ZEND_HASH_FOREACH_VAL(ht, z) {
+            if (Z_TYPE_P(z) != IS_OBJECT || !instanceof_function(Z_OBJCE_P(z), vio_uniform_set_ce)) {
+                zend_value_error("vio_submit_packed(): tables['uniform_sets'][%u] is not a VioUniformSet", (unsigned)t->n_usets);
+                return -1;
+            }
+            t->usets[t->n_usets++] = Z_VIO_UNIFORM_SET_P(z);
+        } ZEND_HASH_FOREACH_END();
+    }
+
+    if (vpk_table_list(tables, "texture_sets", &ht) != 0) return -1;
+    if (ht) {
+        n = zend_hash_num_elements(ht);
+        t->texsets = n ? safe_emalloc(n, sizeof(*t->texsets), 0) : NULL;
+        if (n) memset(t->texsets, 0, (size_t)n * sizeof(*t->texsets));
+        ZEND_HASH_FOREACH_VAL(ht, z) {
+            vpk_texset *ts = &t->texsets[t->n_texsets];
+            t->n_texsets++;      /* counted first so vpk_tables_free sees a partially built entry */
+            if (Z_TYPE_P(z) != IS_ARRAY) {
+                zend_value_error("vio_submit_packed(): tables['texture_sets'][%u] must be an array of slot => VioTexture", (unsigned)(t->n_texsets - 1));
+                return -1;
+            }
+            uint32_t m = zend_hash_num_elements(Z_ARRVAL_P(z));
+            if (m) {
+                ts->slots = safe_emalloc(m, sizeof(int), 0);
+                ts->tex = safe_emalloc(m, sizeof(*ts->tex), 0);
+            }
+            zend_ulong slot;
+            zend_string *skey;
+            zval *tz;
+            ZEND_HASH_FOREACH_KEY_VAL(Z_ARRVAL_P(z), slot, skey, tz) {
+                if (skey || slot >= (zend_ulong)ctx->texture_units || Z_TYPE_P(tz) != IS_OBJECT
+                    || !instanceof_function(Z_OBJCE_P(tz), vio_texture_ce) || !Z_VIO_TEXTURE_P(tz)->valid) {
+                    zend_value_error("vio_submit_packed(): tables['texture_sets'][%u] must map texture units (0..%d) to valid VioTexture objects",
+                                     (unsigned)(t->n_texsets - 1), ctx->texture_units - 1);
+                    return -1;
+                }
+                ts->slots[ts->count] = (int)slot;
+                ts->tex[ts->count] = Z_VIO_TEXTURE_P(tz);
+                ts->count++;
+            } ZEND_HASH_FOREACH_END();
+        } ZEND_HASH_FOREACH_END();
+    }
+
+    if (vpk_table_list(tables, "instance_buffers", &ht) != 0) return -1;
+    if (ht) {
+        n = zend_hash_num_elements(ht);
+        t->ibufs = n ? safe_emalloc(n, sizeof(*t->ibufs), 0) : NULL;
+        ZEND_HASH_FOREACH_VAL(ht, z) {
+            if (Z_TYPE_P(z) != IS_OBJECT || !instanceof_function(Z_OBJCE_P(z), vio_buffer_ce)) {
+                zend_value_error("vio_submit_packed(): tables['instance_buffers'][%u] is not a VioBuffer", (unsigned)t->n_ibufs);
+                return -1;
+            }
+            vio_buffer_object *b = Z_VIO_BUFFER_P(z);
+            if (b->type != VIO_BUFFER_STORAGE || !b->valid || !b->backend_buffer) {
+                zend_value_error("vio_submit_packed(): tables['instance_buffers'][%u] must be a storage buffer (vio_storage_buffer)", (unsigned)t->n_ibufs);
+                return -1;
+            }
+            t->ibufs[t->n_ibufs++] = b;
+        } ZEND_HASH_FOREACH_END();
+    }
+    return 0;
+}
+
+/* Everything that can be wrong with the list, checked before the first draw. All
+ * offset arithmetic is 64-bit. Returns -1 with a ValueError pending. */
+static int vpk_validate(vio_context_object *ctx, const unsigned char *list, size_t len, const vpk_tables *t,
+                        uint32_t *out_count)
+{
+    if (len < VPK_HEADER_SIZE) {
+        zend_value_error("vio_submit_packed(): list is %zu bytes, shorter than the %u-byte header", len, (unsigned)VPK_HEADER_SIZE);
+        return -1;
+    }
+    if (vpk_u32(list) != VPK_MAGIC) {
+        zend_value_error("vio_submit_packed(): bad magic (not a VPK1 list)");
+        return -1;
+    }
+    if (vpk_u16(list + 4) != VPK_VERSION) {
+        zend_value_error("vio_submit_packed(): unsupported version %u (this build reads %u)", (unsigned)vpk_u16(list + 4), (unsigned)VPK_VERSION);
+        return -1;
+    }
+    if (vpk_u16(list + 6) != 0) {
+        zend_value_error("vio_submit_packed(): header flags must be 0");
+        return -1;
+    }
+    uint64_t count = vpk_u32(list + 8);
+    uint64_t blob_len = vpk_u32(list + 12);
+    if (blob_len % 4 != 0) {
+        zend_value_error("vio_submit_packed(): blob_len %llu is not a multiple of 4", (unsigned long long)blob_len);
+        return -1;
+    }
+    uint64_t expect = VPK_HEADER_SIZE + count * VPK_RECORD_SIZE + blob_len;
+    if (expect != (uint64_t)len) {
+        zend_value_error("vio_submit_packed(): list is %zu bytes but the header (count %llu, blob %llu) describes %llu",
+                         len, (unsigned long long)count, (unsigned long long)blob_len, (unsigned long long)expect);
+        return -1;
+    }
+    uint64_t blob_floats = blob_len / 4;
+    int storage_ok = -1;     /* lazily: vertex storage draws available */
+
+    for (uint64_t i = 0; i < count; i++) {
+        const unsigned char *r = list + VPK_HEADER_SIZE + i * VPK_RECORD_SIZE;
+        unsigned op = r[0], flags = r[1];
+        uint32_t mesh_idx = vpk_u16(r + 2), pipe_idx = vpk_u16(r + 4), us_idx = vpk_u16(r + 6);
+        uint32_t ts_idx = vpk_u16(r + 8), ib_idx = vpk_u16(r + 10);
+        uint64_t xform = vpk_u32(r + 12), prev = vpk_u32(r + 16);
+        uint64_t first = vpk_u32(r + 20), inst = vpk_u32(r + 24), data = vpk_u32(r + 28);
+
+        if (op > VPK_OP_BUFFER) {
+            zend_value_error("vio_submit_packed(): record %llu: unknown op %u", (unsigned long long)i, op);
+            return -1;
+        }
+        if (flags & ~VPK_F_ALL) {
+            zend_value_error("vio_submit_packed(): record %llu: unknown flag bits 0x%02x", (unsigned long long)i, flags & ~VPK_F_ALL);
+            return -1;
+        }
+        for (int k = 44; k < (int)VPK_RECORD_SIZE; k++) {
+            if (r[k] != 0) {
+                zend_value_error("vio_submit_packed(): record %llu: reserved bytes must be zero", (unsigned long long)i);
+                return -1;
+            }
+        }
+        if (mesh_idx >= t->n_meshes) {
+            zend_value_error("vio_submit_packed(): record %llu: mesh index %u out of range (%u meshes)", (unsigned long long)i, mesh_idx, (unsigned)t->n_meshes);
+            return -1;
+        }
+        if (pipe_idx != VPK_NONE16 && pipe_idx >= t->n_pipes) {
+            zend_value_error("vio_submit_packed(): record %llu: pipeline index %u out of range (%u pipelines)", (unsigned long long)i, pipe_idx, (unsigned)t->n_pipes);
+            return -1;
+        }
+        if (us_idx != VPK_NONE16 && us_idx >= t->n_usets) {
+            zend_value_error("vio_submit_packed(): record %llu: uniform set index %u out of range (%u sets)", (unsigned long long)i, us_idx, (unsigned)t->n_usets);
+            return -1;
+        }
+        if (ts_idx != VPK_NONE16 && ts_idx >= t->n_texsets) {
+            zend_value_error("vio_submit_packed(): record %llu: texture set index %u out of range (%u sets)", (unsigned long long)i, ts_idx, (unsigned)t->n_texsets);
+            return -1;
+        }
+        if (xform != VPK_NONE32 && xform + 25 > blob_floats) {
+            zend_value_error("vio_submit_packed(): record %llu: transform at float %llu overruns the %llu-float blob", (unsigned long long)i, (unsigned long long)xform, (unsigned long long)blob_floats);
+            return -1;
+        }
+        if (prev != VPK_NONE32 && prev + 16 > blob_floats) {
+            zend_value_error("vio_submit_packed(): record %llu: previous transform at float %llu overruns the %llu-float blob", (unsigned long long)i, (unsigned long long)prev, (unsigned long long)blob_floats);
+            return -1;
+        }
+        if (((flags & VPK_F_HAS_PREV) != 0) != (prev != VPK_NONE32)) {
+            zend_value_error("vio_submit_packed(): record %llu: has_prev and prev_off must go together", (unsigned long long)i);
+            return -1;
+        }
+        if (op == VPK_OP_MESH) {
+            if (first != 0 || inst != 0) {
+                zend_value_error("vio_submit_packed(): record %llu: a mesh draw (op 0) has no instances", (unsigned long long)i);
+                return -1;
+            }
+        } else {
+            if (inst < 1 || inst > (uint64_t)INT_MAX) {
+                zend_value_error("vio_submit_packed(): record %llu: instance_count %llu out of range", (unsigned long long)i, (unsigned long long)inst);
+                return -1;
+            }
+            if (op == VPK_OP_BLOB) {
+                if (data + (first + inst) * 16 > blob_floats) {
+                    zend_value_error("vio_submit_packed(): record %llu: %llu instances from float %llu (first_instance %llu) overrun the %llu-float blob",
+                                     (unsigned long long)i, (unsigned long long)inst, (unsigned long long)data, (unsigned long long)first, (unsigned long long)blob_floats);
+                    return -1;
+                }
+            } else {
+                if (first != 0) {
+                    zend_value_error("vio_submit_packed(): record %llu: first_instance must be 0 for an instance buffer (op 2)", (unsigned long long)i);
+                    return -1;
+                }
+                if (ib_idx >= t->n_ibufs) {
+                    zend_value_error("vio_submit_packed(): record %llu: instance buffer index %u out of range (%u buffers)", (unsigned long long)i, ib_idx, (unsigned)t->n_ibufs);
+                    return -1;
+                }
+                if (storage_ok < 0) storage_ok = vio_vertex_storage_supported(ctx) && ctx->backend->draw_instanced_from_storage
+                                                 && ctx->backend->bind_storage_buffer;
+                if (!storage_ok) {
+                    zend_value_error("vio_submit_packed(): record %llu: backend '%s' has no vertex storage buffers (VIO_FEATURE_VERTEX_STORAGE = 0)", (unsigned long long)i, ctx->backend->name);
+                    return -1;
+                }
+            }
+        }
+    }
+    *out_count = (uint32_t)count;
+    return 0;
+}
+
+/* Apply a VioUniformSet to the bound shader. Stateless on the typed-register
+ * backends (see vio_apply_uvalue_cb); OpenGL sets every name (program state has no
+ * shadow to compare with). Where each name lives is resolved on first use per shader
+ * and cached on the set under the shader's serial. */
+static void vio_uniform_set_apply(vio_context_object *ctx, vio_uniform_set_object *us, int is_gl, int force)
+{
+    if (us->count == 0) return;
+    if (is_gl) {
+        for (int i = 0; i < us->count; i++) vio_apply_uvalue_gl(ctx, ZSTR_VAL(us->names[i]), &us->values[i]);
+        return;
+    }
+    if (!ctx->bound_shader_object) return;
+    vio_shader_object *sh = (vio_shader_object *)ctx->bound_shader_object;
+    vio_uset_cache_entry *ce = NULL;
+    for (int c = 0; c < VIO_USET_CACHE; c++) {
+        if (us->cache[c].serial == sh->serial) { ce = &us->cache[c]; break; }
+    }
+    if (!ce) {
+        ce = &us->cache[us->cache_next];
+        us->cache_next = (us->cache_next + 1) % VIO_USET_CACHE;
+        if (ce->res) efree(ce->res);
+        ce->res = safe_emalloc((size_t)us->count, sizeof(vio_uresolved), 0);
+        ce->serial = sh->serial;
+        for (int i = 0; i < us->count; i++)
+            vio_uresolve(sh, ZSTR_VAL(us->names[i]), us->values[i].kind == VIO_UV_INT, &ce->res[i]);
+    }
+    for (int i = 0; i < us->count; i++) vio_apply_uvalue_cb(sh, &us->values[i], &ce->res[i], force);
+}
+
+/* The managed per-draw uniforms resolve once per bound shader (names are the same for
+ * every record), not once per record. */
+typedef struct _vpk_slots {
+    void          *sh;                       /* the shader the entries below were resolved for */
+    vio_uresolved  res[VPK_N_COUNT];
+} vpk_slots;
+
+static void vpk_set(vio_context_object *ctx, vio_shader_object *sh, vpk_slots *slots, const vpk_tables *t,
+                    int which, const vio_uvalue *uv, int is_gl, int force)
+{
+    const char *name = t->names[which];
+    if (!name) return;
+    if (is_gl) { vio_apply_uvalue_gl(ctx, name, uv); return; }
+    if (!sh) return;
+    if (slots->sh != (void *)sh) {
+        slots->sh = sh;
+        for (int i = 0; i < VPK_N_COUNT; i++) {
+            if (t->names[i]) vio_uresolve(sh, t->names[i], 0, &slots->res[i]);
+            else { slots->res[i].found = 0; slots->res[i].sampler = -1; }
+        }
+    }
+    vio_apply_uvalue_cb(sh, uv, &slots->res[which], force);
+}
+
+static void vpk_set_floats(vio_context_object *ctx, vio_shader_object *sh, vpk_slots *slots, const vpk_tables *t,
+                           int which, const unsigned char *blob, uint64_t float_off, int n, int is_gl, int force)
+{
+    vio_uvalue uv;
+    memset(&uv, 0, sizeof(uv));
+    uv.kind = VIO_UV_ARRAY;
+    uv.count = n;
+    for (int k = 0; k < n; k++) uv.vals[k] = vpk_f32(blob + (float_off + (uint64_t)k) * 4);
+    vpk_set(ctx, sh, slots, t, which, &uv, is_gl, force);
+}
+
+static void vpk_set_int(vio_context_object *ctx, vio_shader_object *sh, vpk_slots *slots, const vpk_tables *t,
+                        int which, int value, int is_gl, int force)
+{
+    vio_uvalue uv;
+    memset(&uv, 0, sizeof(uv));
+    uv.kind = VIO_UV_INT;
+    uv.ival = value;
+    vpk_set(ctx, sh, slots, t, which, &uv, is_gl, force);
+}
+
+ZEND_FUNCTION(vio_uniform_set)
+{
+    zval *ctx_zval;
+    HashTable *pairs;
+
+    ZEND_PARSE_PARAMETERS_START(2, 2)
+        Z_PARAM_OBJECT_OF_CLASS(ctx_zval, vio_context_ce)
+        Z_PARAM_ARRAY_HT(pairs)
+    ZEND_PARSE_PARAMETERS_END();
+
+    vio_context_object *ctx = Z_VIO_CONTEXT_P(ctx_zval);
+    if (!ctx->initialized) {
+        php_error_docref(NULL, E_WARNING, "vio_uniform_set: context is not initialized");
+        RETURN_FALSE;
+    }
+
+    uint32_t n = zend_hash_num_elements(pairs);
+    object_init_ex(return_value, vio_uniform_set_ce);
+    vio_uniform_set_object *us = Z_VIO_UNIFORM_SET_P(return_value);
+    if (n) {
+        us->names = safe_emalloc(n, sizeof(*us->names), 0);
+        us->values = safe_emalloc(n, sizeof(*us->values), 0);
+    }
+
+    zend_string *key;
+    zval *val;
+    ZEND_HASH_FOREACH_STR_KEY_VAL(pairs, key, val) {
+        const char *err = NULL;
+        if (!key || ZSTR_LEN(key) == 0) {
+            err = "uniform names must be non-empty strings";
+        } else if (Z_TYPE_P(val) == IS_ARRAY) {
+            HashTable *vh = Z_ARRVAL_P(val);
+            zval *first = zend_hash_index_find(vh, 0);
+            int nested = first && Z_TYPE_P(first) == IS_ARRAY;
+            int total = 0;
+            zval *e;
+            ZEND_HASH_FOREACH_VAL(vh, e) {
+                if (nested) {
+                    zval *x;
+                    if (Z_TYPE_P(e) != IS_ARRAY) { err = "a nested uniform array must hold arrays only"; break; }
+                    ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(e), x) {
+                        if (Z_TYPE_P(x) != IS_LONG && Z_TYPE_P(x) != IS_DOUBLE) { err = "uniform arrays hold ints and floats only"; break; }
+                        total++;
+                    } ZEND_HASH_FOREACH_END();
+                    if (err) break;
+                } else {
+                    if (Z_TYPE_P(e) != IS_LONG && Z_TYPE_P(e) != IS_DOUBLE) { err = "uniform arrays hold ints and floats only"; break; }
+                    total++;
+                }
+            } ZEND_HASH_FOREACH_END();
+            if (!err && (total < 1 || total > VIO_UVALUE_MAX)) err = "a uniform array holds 1..16 numbers";
+        } else if (Z_TYPE_P(val) != IS_LONG && Z_TYPE_P(val) != IS_DOUBLE) {
+            err = "uniform values are int, float or array";
+        }
+        if (err) {
+            if (key) zend_value_error("vio_uniform_set(): %s (uniform '%s')", err, ZSTR_VAL(key));
+            else zend_value_error("vio_uniform_set(): %s", err);
+            zval_ptr_dtor(return_value);
+            ZVAL_UNDEF(return_value);
+            RETURN_THROWS();
+        }
+        us->names[us->count] = zend_string_copy(key);
+        vio_uvalue_from_zval(&us->values[us->count], val);
+        us->count++;
+    } ZEND_HASH_FOREACH_END();
+}
+
+ZEND_FUNCTION(vio_submit_packed)
+{
+    zval *ctx_zval;
+    zend_string *list_str;
+    HashTable *tables_ht;
+
+    ZEND_PARSE_PARAMETERS_START(3, 3)
+        Z_PARAM_OBJECT_OF_CLASS(ctx_zval, vio_context_ce)
+        Z_PARAM_STR(list_str)
+        Z_PARAM_ARRAY_HT(tables_ht)
+    ZEND_PARSE_PARAMETERS_END();
+
+    vio_context_object *ctx = Z_VIO_CONTEXT_P(ctx_zval);
+    if (!ctx->initialized || !ctx->in_frame) {
+        php_error_docref(NULL, E_WARNING, "Must call vio_submit_packed between vio_begin and vio_end");
+        RETURN_LONG(0);
+    }
+
+    /* The list string and the tables array are held by the call's arguments for as long
+     * as it runs (a user error handler cannot free them), so the raw pointers into them
+     * stay valid; no object is retained beyond the call. */
+    const unsigned char *list = (const unsigned char *)ZSTR_VAL(list_str);
+    vpk_tables t;
+    uint32_t count = 0;
+    if (vpk_tables_build(ctx, tables_ht, &t) != 0 || vpk_validate(ctx, list, ZSTR_LEN(list_str), &t, &count) != 0) {
+        vpk_tables_free(&t);
+        RETURN_THROWS();
+    }
+
+    const unsigned char *recs = list + VPK_HEADER_SIZE;
+    const unsigned char *blob = recs + (size_t)count * VPK_RECORD_SIZE;
+    int is_gl = ctx->backend->bind_pipeline_state != NULL;   /* only the OpenGL backend has one */
+    vio_pipeline_object *last_pipeline = NULL;
+    vpk_slots slots;
+    memset(&slots, 0, sizeof(slots));
+    uint32_t done = 0;
+
+    for (uint32_t i = 0; i < count; i++) {
+        const unsigned char *r = recs + (size_t)i * VPK_RECORD_SIZE;
+        unsigned op = r[0], flags = r[1];
+        uint32_t pipe_idx = vpk_u16(r + 4), us_idx = vpk_u16(r + 6), ts_idx = vpk_u16(r + 8);
+        int force = (flags & VPK_F_INVALIDATE_STICKY) != 0;
+        vio_mesh_object *mesh = t.meshes[vpk_u16(r + 2)];
+
+        /* (1) pipeline, bound only on change (as vio_submit_batch) */
+        if (pipe_idx != VPK_NONE16) {
+            vio_pipeline_object *pipe = t.pipes[pipe_idx];
+            if (pipe != last_pipeline) {
+                vio_bind_pipeline_core(ctx, pipe);
+                last_pipeline = pipe;
+            }
+        }
+
+        /* (2) texture set */
+        if (ts_idx != VPK_NONE16) {
+            const vpk_texset *ts = &t.texsets[ts_idx];
+            for (uint32_t k = 0; k < ts->count; k++) vio_bind_texture_internal(ctx, ts->tex[k], ts->slots[k]);
+        }
+
+        vio_shader_object *sh = (vio_shader_object *)ctx->bound_shader_object;
+        if (force && sh) vio_shader_cbuffers_dirty(sh);
+
+        /* (3) uniform set */
+        if (us_idx != VPK_NONE16) vio_uniform_set_apply(ctx, t.usets[us_idx], is_gl, force);
+
+        /* (4) managed per-draw uniforms */
+        uint64_t xform = vpk_u32(r + 12), prev = vpk_u32(r + 16);
+        if (xform != VPK_NONE32) {
+            vpk_set_floats(ctx, sh, &slots, &t, VPK_N_MODEL, blob, xform, 16, is_gl, force);
+            vpk_set_floats(ctx, sh, &slots, &t, VPK_N_NORMAL, blob, xform + 16, 9, is_gl, force);
+        }
+        if (prev != VPK_NONE32) vpk_set_floats(ctx, sh, &slots, &t, VPK_N_PREV_MODEL, blob, prev, 16, is_gl, force);
+        vpk_set_int(ctx, sh, &slots, &t, VPK_N_HAS_PREV, (flags & VPK_F_HAS_PREV) != 0, is_gl, force);
+        vpk_set_int(ctx, sh, &slots, &t, VPK_N_GBUFFER_WRITE, (flags & VPK_F_GBUFFER_WRITE) != 0, is_gl, force);
+        vpk_set_int(ctx, sh, &slots, &t, VPK_N_USE_INSTANCING, (flags & VPK_F_USE_INSTANCING) != 0, is_gl, force);
+        if (flags & VPK_F_HAS_PARAMS) {
+            vio_uvalue uv;
+            memset(&uv, 0, sizeof(uv));
+            uv.kind = VIO_UV_ARRAY;
+            uv.count = 3;
+            for (int k = 0; k < 3; k++) uv.vals[k] = vpk_f32(r + 32 + 4 * k);
+            vpk_set(ctx, sh, &slots, &t, VPK_N_DRAW_PARAMS, &uv, is_gl, force);
+        }
+
+        /* (5) the draw */
+        if (op == VPK_OP_MESH) {
+            vio_submit_one(ctx, mesh);
+        } else if (!vio_bound_shader_is_mesh(ctx, "vio_submit_packed")) {
+            zend_long inst = (zend_long)vpk_u32(r + 24);
+            if (op == VPK_OP_BLOB) {
+                uint64_t first = vpk_u32(r + 20), data = vpk_u32(r + 28);
+                const float *mats = (const float *)(blob + (data + first * 16) * 4);
+                vio_draw_instanced_core(ctx, mesh, mats, (size_t)inst * 64, inst);
+            } else {
+                vio_buffer_object *buf = t.ibufs[vpk_u16(r + 10)];
+                int elem_stride = buf->stride > 0 ? buf->stride : 4;
+                ctx->backend->bind_storage_buffer(buf->backend_buffer, 0, 0 /* VIO_COMPUTE_READ */,
+                                                  (int)(buf->size / (size_t)elem_stride), elem_stride);
+                vio_draw_instanced_storage_core(ctx, mesh, inst);
+            }
+        }
+        done++;
+        if (EG(exception)) break;
+    }
+
+    vpk_tables_free(&t);
+    RETURN_LONG((zend_long)done);
 }
 
 ZEND_FUNCTION(vio_render_target)
@@ -17594,6 +18350,7 @@ PHP_MINIT_FUNCTION(vio)
     vio_compute_pipeline_register();
     vio_acceleration_structure_register();
     vio_bundle_register();
+    vio_uniform_set_register();
     vio_rt_pipeline_register();
     vio_work_graph_register();
     vio_upscaler_register();

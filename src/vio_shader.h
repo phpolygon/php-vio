@@ -132,6 +132,9 @@ typedef struct _vio_shader_object {
      * hot draw path (replaces a linear strcmp scan run for every uniform set).
      * NULL until first use; freed in vio_shader_free_object. */
     HashTable        *uniform_lookup;
+    /* Process-unique, never reused: a cache keyed on a shader (VioUniformSet) must not
+     * hit a freed shader whose address the allocator handed to a new one. */
+    uint64_t          serial;
     int               valid;
     const struct _vio_backend *backend;
     unsigned int gl_generation;   /* OpenGL: context generation that owns the GL names (vio_opengl.c) */
