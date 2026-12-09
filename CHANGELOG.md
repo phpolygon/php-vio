@@ -1,3 +1,10 @@
+## [2.50.2](https://github.com/phpolygon/php-vio/compare/v2.50.1...v2.50.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* **d3d12:** keep per-draw constants inside the frame's slice of the upload heap ([bb9bd8a](https://github.com/phpolygon/php-vio/commit/bb9bd8acaf5b1f79289768a1163f7ec38ab8c794))
+
 ## [2.50.1](https://github.com/phpolygon/php-vio/compare/v2.50.0...v2.50.1) (2026-12-07)
 
 
