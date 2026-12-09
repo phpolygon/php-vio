@@ -21,6 +21,8 @@ static zend_object *vio_shader_create_object(zend_class_entry *ce)
     memset(shader, 0, offsetof(vio_shader_object, std));
 
     shader->format = VIO_SHADER_AUTO;
+    static uint64_t next_serial = 0;
+    shader->serial = ++next_serial;
 
     zend_object_std_init(&shader->std, ce);
     object_properties_init(&shader->std, ce);

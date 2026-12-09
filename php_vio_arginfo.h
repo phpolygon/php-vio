@@ -753,6 +753,17 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_vio_submit_batch, 0, 2, IS_VOID,
 	ZEND_ARG_TYPE_INFO(0, draws, IS_ARRAY, 0)
 ZEND_END_ARG_INFO()
 
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_TYPE_MASK_EX(arginfo_vio_uniform_set, 0, 2, VioUniformSet, MAY_BE_FALSE)
+	ZEND_ARG_OBJ_INFO(0, context, VioContext, 0)
+	ZEND_ARG_TYPE_INFO(0, uniforms, IS_ARRAY, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_vio_submit_packed, 0, 3, IS_LONG, 0)
+	ZEND_ARG_OBJ_INFO(0, context, VioContext, 0)
+	ZEND_ARG_TYPE_INFO(0, list, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, tables, IS_ARRAY, 0)
+ZEND_END_ARG_INFO()
+
 ZEND_BEGIN_ARG_WITH_RETURN_OBJ_TYPE_MASK_EX(arginfo_vio_bundle, 0, 2, VioBundle, MAY_BE_FALSE)
 	ZEND_ARG_OBJ_INFO(0, context, VioContext, 0)
 	ZEND_ARG_TYPE_INFO(0, records, IS_ARRAY, 0)
@@ -1611,6 +1622,8 @@ ZEND_FUNCTION(vio_draw_instanced_from_buffer);
 ZEND_FUNCTION(vio_set_uniform);
 ZEND_FUNCTION(vio_set_uniforms);
 ZEND_FUNCTION(vio_submit_batch);
+ZEND_FUNCTION(vio_uniform_set);
+ZEND_FUNCTION(vio_submit_packed);
 ZEND_FUNCTION(vio_bundle);
 ZEND_FUNCTION(vio_draw_bundle);
 ZEND_FUNCTION(vio_bundle_info);
@@ -1894,6 +1907,8 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_FE(vio_set_uniform, arginfo_vio_set_uniform)
 	ZEND_FE(vio_set_uniforms, arginfo_vio_set_uniforms)
 	ZEND_FE(vio_submit_batch, arginfo_vio_submit_batch)
+	ZEND_FE(vio_uniform_set, arginfo_vio_uniform_set)
+	ZEND_FE(vio_submit_packed, arginfo_vio_submit_packed)
 	ZEND_FE(vio_bundle, arginfo_vio_bundle)
 	ZEND_FE(vio_draw_bundle, arginfo_vio_draw_bundle)
 	ZEND_FE(vio_bundle_info, arginfo_vio_bundle_info)
