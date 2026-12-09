@@ -3523,11 +3523,13 @@ static void vio_push_shader_cbuffers(vio_context_object *ctx)
         if (strcmp(ctx->backend->name, "d3d12") == 0 && vio_d3d12.initialized) {
             /* Allocate per-draw cbuffer slices from the linear allocator.
              * Each draw gets its own 256-byte-aligned slice so previous
-             * draw data isn't overwritten (D3D12 has no buffer renaming). */
+             * draw data isn't overwritten (D3D12 has no buffer renaming).
+             * The bound is THIS frame's slice end, not the heap capacity: running
+             * on would overwrite the constants of the frame still in flight. */
             if (sh->cbuffer_total_size > 0 && vio_d3d12.cbuffer_heap_mapped) {
                 UINT aligned = (sh->cbuffer_total_size + 255) & ~255;
                 UINT offset = vio_d3d12.cbuffer_heap_offset;
-                if (offset + aligned <= vio_d3d12.cbuffer_heap_capacity) {
+                if (offset + aligned <= vio_d3d12.cbuffer_frame_end) {
                     memcpy(vio_d3d12.cbuffer_heap_mapped + offset,
                            sh->cbuffer_data, sh->cbuffer_total_size);
                     ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(
@@ -3539,7 +3541,7 @@ static void vio_push_shader_cbuffers(vio_context_object *ctx)
             if (sh->frag_cbuffer_total_size > 0 && vio_d3d12.cbuffer_heap_mapped) {
                 UINT aligned = (sh->frag_cbuffer_total_size + 255) & ~255;
                 UINT offset = vio_d3d12.cbuffer_heap_offset;
-                if (offset + aligned <= vio_d3d12.cbuffer_heap_capacity) {
+                if (offset + aligned <= vio_d3d12.cbuffer_frame_end) {
                     memcpy(vio_d3d12.cbuffer_heap_mapped + offset,
                            sh->frag_cbuffer_data, sh->frag_cbuffer_total_size);
                     ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(

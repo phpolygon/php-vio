@@ -1233,6 +1233,7 @@ jobs:
             tests/render3d/310_mesh_free_releases_buffers.phpt `
             tests/render3d/312_freed_gpu_objects_release.phpt `
             tests/render3d/313_rt_bound_buffer_dropped.phpt `
+            tests/render3d/316_d3d12_cbuffer_slice_overflow.phpt `
             tests/render3d/308_mesh_raw_strings_all_backends.phpt `
             tests/render3d/309_texture_srgb_all_backends.phpt `
             tests/render3d/122_shading_rate_d3d12.phpt `
