@@ -63,7 +63,8 @@ function vio_create(string $backend = "auto", array $options = []): VioContext|f
 function vio_destroy(VioContext $context): void {}
 
 /**
- * Check if the context window should close.
+ * Check if the window should close: true after the user closed it (and vio_on_close() did not veto)
+ * or after vio_close(). Typical main loop condition.
  */
 function vio_should_close(VioContext|VioWindow $context): bool {}
 
@@ -648,12 +649,15 @@ function vio_keyboard_show(VioContext $context): void {}
 function vio_keyboard_hide(VioContext $context): void {}
 
 /**
- * Toggle between fullscreen and the previous windowed state.
+ * Toggle between fullscreen on the primary monitor (its native mode) and a window of the size the
+ * context was created with. Does nothing without a window.
  */
 function vio_toggle_fullscreen(VioContext $context): void {}
 
 /**
  * Set the window title.
+ *
+ * @param string $title UTF-8 title.
  */
 function vio_set_title(VioContext|VioWindow $context, string $title): void {}
 
@@ -663,7 +667,8 @@ function vio_set_title(VioContext|VioWindow $context, string $title): void {}
 function vio_set_borderless(VioContext $context): void {}
 
 /**
- * Switch to windowed mode (restore decorations and size).
+ * Switch to windowed mode: leaves fullscreen or borderless, restores decorations and the saved window
+ * position and size (or the creation size).
  */
 function vio_set_windowed(VioContext $context): void {}
 
@@ -756,7 +761,7 @@ function vio_monitors(VioContext $context): array {}
 function vio_video_modes(VioContext $context, int $monitor = -1): array {}
 
 /**
- * Get the pixel ratio (framebuffer width / window width).
+ * Get the pixel ratio (framebuffer width / window width). Always 1.0 for headless contexts.
  */
 function vio_pixel_ratio(VioContext|VioWindow $context): float {}
 
@@ -1453,8 +1458,8 @@ function vio_push_transform(VioContext $context, float $a, float $b, float $c, f
 function vio_pop_transform(VioContext $context): void {}
 
 /**
- * Push a scissor rectangle onto the stack. Drawing is clipped to this region.
- * Nested scissor rects are intersected with the parent.
+ * Push a 2D scissor rectangle (pixels of the current target); 2D drawing is clipped to it. Nested rectangles
+ * are intersected with the parent. Pop it with vio_pop_scissor().
  */
 function vio_push_scissor(VioContext $context, float $x, float $y, float $w, float $h): void {}
 
@@ -1702,7 +1707,9 @@ function vio_compute_bind_buffer(VioContext $context, VioComputePipeline $pipeli
 function vio_compute_bind_image(VioContext $context, VioComputePipeline $pipeline, VioTexture $texture, int $slot, int $access): void {}
 
 /**
- * Stage the small params constant block (b0) for the next dispatch.
+ * Set the small params constant block (the shader's uniform block at binding 2) that the following
+ * dispatches of $pipeline read. Raw bytes in the shader's std140 / std430 layout, e.g. pack("i4f4", ...).
+ * Raises a notice when the backend has no compute support, a warning for an invalid pipeline.
  */
 function vio_compute_set_uniforms(VioContext $context, VioComputePipeline $pipeline, string $data): void {}
 
@@ -2178,7 +2185,8 @@ function vio_inject_char(VioContext|VioWindow $context, int|string $input): int 
 function vio_virtual_gamepad_connect(int $id, string $name = "Virtual Gamepad"): void {}
 
 /**
- * Disconnect the virtual gamepad in slot $id; a physical one with that id shows again.
+ * Disconnect the virtual gamepad in slot $id (0..15, ValueError otherwise); a physical one with that id
+ * shows again.
  */
 function vio_virtual_gamepad_disconnect(int $id): void {}
 
@@ -2264,7 +2272,10 @@ function vio_input_replay_stop(VioContext $context): void {}
 function vio_input_replaying(VioContext $context): bool {}
 
 /**
- * Read the framebuffer as raw RGBA pixel data.
+ * Read the framebuffer as raw RGBA bytes, top row first: the most recent frame, also inside a frame
+ * (what has been drawn so far). Headless contexts return exactly their size.
+ *
+ * Given a VioWindow, reads that window; false with a warning while another window's frame is open.
  *
  * @return string|false RGBA pixel data (width * height * 4 bytes) or false on failure
  */
@@ -2310,12 +2321,14 @@ function vio_gpu_info(): array|false {}
 function vio_compare_images(string $reference, string $current, ?array $options = null): array|false {}
 
 /**
- * Save a diff image from vio_compare_images result as PNG.
+ * Save the 'diff_data' of a vio_compare_images() result as a PNG file (changed pixels highlighted).
+ * False when the array has no image data or the file cannot be written.
  */
 function vio_save_diff_image(array $diff, string $path): bool {}
 
 /**
- * Get IDs of all connected gamepads/joysticks.
+ * Get the ids of all connected gamepads / joysticks, virtual ones included (see
+ * vio_virtual_gamepad_connect()). Pass an id to vio_gamepad_* functions.
  *
  * @return int[]
  */
@@ -2387,12 +2400,13 @@ function vio_audio_play(VioSound $sound, ?array $options = null): void {}
 function vio_audio_stop(VioSound $sound): void {}
 
 /**
- * Pause a sound; vio_audio_resume() continues from the same position.
+ * Pause a sound at its current position; vio_audio_resume() continues from there. Does nothing when it
+ * is not playing.
  */
 function vio_audio_pause(VioSound $sound): void {}
 
 /**
- * Resume a paused sound.
+ * Resume a paused sound from where it stopped (also starts a loaded sound that was never played).
  */
 function vio_audio_resume(VioSound $sound): void {}
 
@@ -2403,7 +2417,7 @@ function vio_audio_resume(VioSound $sound): void {}
 function vio_audio_volume(VioSound $sound, float $volume): void {}
 
 /**
- * Check if a sound is currently playing.
+ * Check if a sound is currently playing (false when paused, finished or not loaded).
  */
 function vio_audio_playing(VioSound $sound): bool {}
 
@@ -2443,7 +2457,8 @@ function vio_audio_velocity(VioSound $sound, float $x, float $y, float $z): void
 function vio_audio_direction(VioSound $sound, float $x, float $y, float $z): void {}
 
 /**
- * Set the Doppler factor of a sound (0.0 = off, 1.0 = physical, default 1.0).
+ * Set the Doppler factor of a sound (0.0 = off, 1.0 = physical, default 1.0). Negative values throw a
+ * ValueError.
  */
 function vio_audio_doppler(VioSound $sound, float $factor): void {}
 
@@ -2485,7 +2500,8 @@ function vio_audio_state(VioSound $sound): array {}
 function vio_audio_listener_velocity(float $x, float $y, float $z): void {}
 
 /**
- * Speed of sound for the Doppler effect in world units per second (default 343.3).
+ * Speed of sound for the Doppler effect in world units per second (default 343.3); must be greater
+ * than 0 (ValueError otherwise). Warns when the audio engine is not initialized.
  */
 function vio_audio_speed_of_sound(float $speed): void {}
 
@@ -2781,7 +2797,7 @@ function vio_render_target_size(VioRenderTarget $target): array {}
 function vio_bind_render_target(VioContext $context, VioRenderTarget $target, int $face = -1, int $level = 0): void {}
 
 /**
- * Unbind the current render target, restoring the default framebuffer.
+ * Unbind the current render target: drawing goes to the screen (or the headless surface) again.
  */
 function vio_unbind_render_target(VioContext $context): void {}
 
@@ -2842,7 +2858,8 @@ function vio_generate_mipmaps(VioContext $context, VioRenderTarget|VioTexture|Vi
 function vio_cubemap(VioContext $context, array $config): VioCubemap|false {}
 
 /**
- * Bind a cubemap to a texture slot for 3D rendering.
+ * Bind a cubemap to a texture unit (a GL-style unit like vio_bind_texture(): the samplerCube whose
+ * uniform is set to that unit reads it). Must be called between vio_begin() and vio_end().
  */
 function vio_bind_cubemap(VioContext $context, VioCubemap $cubemap, int $slot = 0): void {}
 
@@ -2901,23 +2918,25 @@ function vio_feature_info(VioContext $context, int $feature): array {}
 function vio_create_render_target(VioContext $context, int $width, int $height, array $options = []): VioRenderTarget|false {}
 
 /**
- * Switch the active draw target. Pass null to restore the window default.
+ * Switch the active draw target: same as vio_bind_render_target() with a target, or
+ * vio_unbind_render_target() with null. Does not touch the vio_push_render_target() stack.
  */
 function vio_set_render_target(VioContext $context, ?VioRenderTarget $target): void {}
 
 /**
- * Explicit destroy — releases the GPU resources held by the render target
- * immediately, rather than waiting for GC.
+ * Release the GPU resources of a render target immediately instead of when the object is freed.
+ * The target is unusable afterwards.
  */
 function vio_destroy_render_target(VioRenderTarget $target): void {}
 
 /**
- * Push the current render target onto a stack and switch to $target.
- * Stack max depth is 8.
+ * Push $target onto the render target stack and bind it. The stack holds at most 8 entries; pushing a
+ * ninth warns and replaces the top. Pair with vio_pop_render_target().
  */
 function vio_push_render_target(VioContext $context, VioRenderTarget $target): void {}
 
 /**
- * Pop the topmost render target off the stack and re-bind it.
+ * Pop the top of the render target stack and bind the entry below it (the screen when the stack is
+ * empty afterwards). Warns and restores the screen when the stack was already empty.
  */
 function vio_pop_render_target(VioContext $context): void {}
