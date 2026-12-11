@@ -34,6 +34,7 @@ function run_backend(string $name): string {
     global $W, $H;
     $ctx = @vio_create($name, ["width" => 16, "height" => 16, "headless" => true, "vsync" => false]);
     if (!$ctx) return "skip (unavailable)";
+    if ($name === 'opengl' && (vio_gl_info($ctx)['glsl'] ?? 450) < 450) { vio_destroy($ctx); return "skip (GLSL < 450)"; }
     if (!vio_supports_feature($ctx, VIO_FEATURE_MULTI_VIEWPORT)) {
         vio_destroy($ctx);
         return "skip (no multiple viewports)";

@@ -92,6 +92,8 @@ function iso_hardware(string $backend): string {
     global $VS, $FS, $ISO_TCS, $ISO_TES;
     $ctx = @vio_create($backend, ["width" => 256, "height" => 256, "headless" => false, "vsync" => false]);
     if (!$ctx) return "skip (unavailable)";
+    if ($name === 'vulkan' && PHP_OS_FAMILY === 'Darwin') { vio_destroy($ctx); return "skip (MoltenVK)"; }
+    if ($name === 'opengl' && (vio_gl_info($ctx)['glsl'] ?? 450) < 450) { vio_destroy($ctx); return "skip (GLSL < 450)"; }
     $gpu = vio_gpu_info()['name'] ?? '';
     if ($gpu === '' || stripos($gpu, 'Basic Render') !== false) { vio_destroy($ctx); return "skip (WARP)"; }
     if (vio_framebuffer_size($ctx) !== [256, 256]) { vio_destroy($ctx); return "skip (window is not 256x256)"; }
@@ -113,6 +115,8 @@ function run_backend(string $name, array $opts = []): string {
     global $W, $VS, $FS, $QUAD_TCS, $QUAD_TES, $TRI_TCS, $TRI_TES, $PATCH_TCS, $PATCH_TES, $BIG_TCS, $BIG_TES, $ISO_TCS, $ISO_TES;
     $ctx = @vio_create($name, ["width" => $W, "height" => $W, "headless" => true, "vsync" => false] + $opts);
     if (!$ctx) return "skip (unavailable)";
+    if ($name === 'vulkan' && PHP_OS_FAMILY === 'Darwin') { vio_destroy($ctx); return "skip (MoltenVK)"; }
+    if ($name === 'opengl' && (vio_gl_info($ctx)['glsl'] ?? 450) < 450) { vio_destroy($ctx); return "skip (GLSL < 450)"; }
     if (!vio_supports_feature($ctx, VIO_FEATURE_TESSELLATION)) { vio_destroy($ctx); return "skip (no tessellation)"; }
     if (isset($opts['shader_model']) && (vio_swapchain_info($ctx)['shader_model'] ?? 5) < 6) {
         vio_destroy($ctx);

@@ -33,6 +33,7 @@ function run_case(string $name, string $kind, int $unit): array|false|null {
     $ctx = @vio_create($name, ['width' => $W, 'height' => $W, 'headless' => true, 'vsync' => false]);
     if ($ctx && vio_backend_name($ctx) !== $name) { vio_destroy($ctx); $ctx = null; }
     if (!$ctx) return null;
+    if ($name === 'opengl' && (vio_gl_info($ctx)['glsl'] ?? 450) < 450) { vio_destroy($ctx); return null; }
     if (!vio_supports_feature($ctx, VIO_FEATURE_3D_PIPELINE) || !vio_supports_feature($ctx, VIO_FEATURE_CUBEMAP)) { vio_destroy($ctx); return false; }
     $base = ['depth_test' => false, 'cull_mode' => VIO_CULL_NONE];
     $tri = vio_mesh($ctx, ['vertices' => [-1,-1,0, 3,-1,0, -1,3,0], 'layout' => [VIO_FLOAT3]]);

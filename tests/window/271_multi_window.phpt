@@ -13,6 +13,7 @@ $err = function (callable $f) { try { $f(); return 'none'; } catch (ValueError $
 foreach (['opengl', 'd3d11', 'd3d12', 'vulkan', 'metal'] as $b) {
     $ctx = @vio_create($b, ['width' => 48, 'height' => 32, 'headless' => true]);
     if (!$ctx || vio_backend_name($ctx) !== $b) { echo "$b: skip (not available)\n"; continue; }
+    if ($b === 'vulkan' && PHP_OS_FAMILY === 'Darwin') { vio_destroy($ctx); echo "$b: skip (MoltenVK)\n"; continue; }
     if (!vio_supports_feature($ctx, VIO_FEATURE_MULTI_WINDOW)) {
         $w = @vio_window($ctx, ['width' => 40, 'height' => 24, 'headless' => true]);
         echo "$b: ", in_array($b, $required, true) ? 'FAIL (not supported)' : ($w === false ? 'unsupported' : 'FAIL (window without the feature)'), "\n";

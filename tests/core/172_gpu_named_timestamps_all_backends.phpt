@@ -14,6 +14,7 @@ function run_backend(string $name): string {
     $ctx = @vio_create($name, ['width' => 128, 'height' => 128, 'headless' => true, 'vsync' => false]);
     if ($ctx && vio_backend_name($ctx) !== $name) { vio_destroy($ctx); $ctx = null; }
     if (!$ctx) return "skip (unavailable)";
+    if ($name === 'opengl' && (vio_gl_info($ctx)['glsl'] ?? 450) < 450) { vio_destroy($ctx); return "skip (GLSL < 450)"; }
     if (!vio_supports_feature($ctx, VIO_FEATURE_GPU_TIMESTAMP)) {
         $r = vio_gpu_timings($ctx) === false && vio_gpu_timestamp($ctx, 'x') === false;
         vio_destroy($ctx);

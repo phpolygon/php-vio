@@ -21,6 +21,7 @@ function run_backend(string $name): string {
     $ctx = @vio_create($name, ['width' => $W, 'height' => $W, 'headless' => true, 'vsync' => false]);
     if ($ctx && vio_backend_name($ctx) !== $name) { vio_destroy($ctx); $ctx = null; }
     if (!$ctx) return "skip (unavailable)";
+    if ($name === 'opengl' && (vio_gl_info($ctx)['glsl'] ?? 450) < 450) { vio_destroy($ctx); return "skip (GLSL < 450)"; }
     if (!vio_supports_feature($ctx, VIO_FEATURE_3D_PIPELINE)) { vio_destroy($ctx); return "skip (no 3D pipeline)"; }
     /* D3D11/D3D12 clear the screen only in the frame after a vio_clear outside a frame. */
     $everyFrame = !in_array($name, ['d3d11', 'd3d12'], true);

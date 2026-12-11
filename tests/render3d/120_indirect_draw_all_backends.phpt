@@ -30,6 +30,7 @@ function run_backend(string $name): string {
     global $W;
     $ctx = @vio_create($name, ["width" => $W, "height" => $W, "headless" => true, "vsync" => false]);
     if (!$ctx) return "skip (unavailable)";
+    if ($name === 'opengl' && !vio_supports_feature($ctx, VIO_FEATURE_COMPUTE)) { vio_destroy($ctx); return "skip (no compute)"; }
     if (!vio_supports_feature($ctx, VIO_FEATURE_INDIRECT_DRAW) || !vio_supports_feature($ctx, VIO_FEATURE_3D_PIPELINE)) {
         vio_destroy($ctx);
         return "skip (no indirect draws)";

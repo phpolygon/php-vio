@@ -26,6 +26,7 @@ function run_backend(string $name): string {
     $W = 32;
     $ctx = @vio_create($name, ["width" => $W, "height" => $W, "headless" => true, "vsync" => false, "hdr_output" => 2]);
     if (!$ctx) return "skip (unavailable)";
+    if ($name === 'vulkan' && PHP_OS_FAMILY === 'Darwin') { vio_destroy($ctx); return "skip (MoltenVK)"; }
     if (!vio_supports_feature($ctx, VIO_FEATURE_HDR_OUTPUT)) { vio_destroy($ctx); return "skip (no HDR output)"; }
     $fail = [];
     $info = vio_swapchain_info($ctx);

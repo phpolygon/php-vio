@@ -67,6 +67,7 @@ function run_backend(string $name): string {
     $ctx = @vio_create($name, ['width' => $W, 'height' => $H, 'headless' => true, 'vsync' => false]);
     if ($ctx && vio_backend_name($ctx) !== $name) { vio_destroy($ctx); $ctx = null; }
     if (!$ctx) return "skip (unavailable)";
+    if ($name === 'vulkan' && PHP_OS_FAMILY === 'Darwin') { vio_destroy($ctx); return "skip (MoltenVK)"; }
     $fail = [];
     $dir = sys_get_temp_dir();
     foreach (['software', 'auto'] as $enc) {

@@ -29,6 +29,8 @@ function run_backend(string $name): string {
     $ctx = @vio_create($name, ["width" => $W, "height" => $W, "headless" => true, "vsync" => false]);
     if ($ctx && vio_backend_name($ctx) !== $name) { vio_destroy($ctx); $ctx = null; }
     if (!$ctx) return "skip (unavailable)";
+    if ($name === 'vulkan' && PHP_OS_FAMILY === 'Darwin') { vio_destroy($ctx); return "skip (MoltenVK)"; }
+    if ($name === 'opengl' && !vio_supports_feature($ctx, VIO_FEATURE_COMPUTE)) { vio_destroy($ctx); return "skip (no compute)"; }
     $buf = vio_storage_buffer($ctx, ['size' => 4 * 65]);
     if (!vio_supports_feature($ctx, VIO_FEATURE_FRAGMENT_STORAGE)) {
         $r = @vio_bind_fragment_storage_buffer($ctx, $buf, 1);

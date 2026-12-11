@@ -80,6 +80,7 @@ function quiet(callable $make): array {
 function run_backend(string $name, array $extra, string $tmp): string {
     $ctx = @vio_create($name, ["width" => W, "height" => W, "headless" => true, "vsync" => false] + $extra);
     if (!$ctx) return "skip (unavailable)";
+    if ($name === 'opengl' && !in_array('GL_EXT_texture_sRGB', vio_gl_info($ctx)['extensions'] ?? ['GL_EXT_texture_sRGB'], true)) { vio_destroy($ctx); return "skip (no GL_EXT_texture_sRGB)"; }
     if (!vio_supports_feature($ctx, VIO_FEATURE_3D_PIPELINE) || !vio_supports_feature($ctx, VIO_FEATURE_TEXTURE_SRGB)) {
         vio_destroy($ctx);
         return "skip (no sRGB textures)";
