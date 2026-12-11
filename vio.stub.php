@@ -9,8 +9,16 @@
  * Create a new VIO rendering context.
  *
  * @param string $backend Backend name ("auto", "opengl", "vulkan", "metal", "d3d11", "d3d12", "null")
- * @param array $options Configuration options (width, height, title, vsync, samples, debug,
- *                       headless, frame_count, shader_cache => directory for the on-disk shader /
+ * @param array $options Configuration options (width / height default 800 / 600, title "php-vio",
+ *                       vsync and debug default to the ini values vio.vsync / vio.debug, samples = MSAA of
+ *                       the swapchain (OpenGL, Metal; D3D / Vulkan ignore it),
+ *                       headless, headless_hardware => true keeps a headless D3D11 / D3D12 context on the
+ *                       GPU instead of WARP, frame_count (D3D12 only, clamped to 2..3, default 2),
+ *                       prefer => 'performance'|'quality'|'compat' and require => VIO_FEATURE_*[] rank and
+ *                       filter the candidates of backend "auto" (bad values: warning + false),
+ *                       benchmark => true runs a calibration pass over the best three candidates
+ *                       (benchmark_cache => cache directory, benchmark_frames => frames, default 120),
+ *                       shader_cache (set per process, not per context) => directory for the on-disk shader /
  *                       pipeline cache: DXBC per HLSL stage on D3D11/D3D12, OpenGL >= 4.1 program
  *                       binaries, the Vulkan pipeline cache — a warm start skips the compiles,
  *                       frame_latency => 1..16: waitable swapchain capping the CPU's run-ahead,
@@ -102,7 +110,8 @@ function vio_set_cursor_image(VioContext|VioWindow $context, string $rgba, int $
 function vio_set_window_icon(VioContext|VioWindow $context, array $images): bool {}
 
 /**
- * Limit the window size (logical pixels as in vio_window_size, -1 = no limit).
+ * Limit the window size (logical pixels as in vio_window_size; any value below 1 = no limit).
+ * ValueError when a minimum exceeds a set maximum.
  * The user cannot resize past them, and vio_set_window_size() clamps to them
  * on every platform (the return value says whether the platform enforces them
  * for the user too).
@@ -110,7 +119,8 @@ function vio_set_window_icon(VioContext|VioWindow $context, array $images): bool
 function vio_set_window_size_limits(VioContext|VioWindow $context, int $min_width, int $min_height, int $max_width = -1, int $max_height = -1): bool {}
 
 /**
- * Keep the window's aspect ratio while the user resizes; 0, 0 frees it.
+ * Keep the window's aspect ratio while the user resizes; both numbers 1..65535, or 0, 0 to free it
+ * (ValueError otherwise).
  */
 function vio_set_window_aspect_ratio(VioContext|VioWindow $context, int $numerator, int $denominator): bool {}
 
@@ -146,7 +156,8 @@ function vio_reveal_file(string $path): bool {}
  * Options: 'mode' => 'open' (default) | 'save' | 'folder', 'multiple' => bool
  * (open/folder), 'title' => string, 'default_path' => a folder or (save) a
  * file, 'filters' => [['name' => 'Images', 'extensions' => ['png', 'jpg']], ...]
- * (bare extensions). Anything else throws a ValueError.
+ * (bare extensions, at most 32 filters). Unknown keys are ignored; bad values throw a ValueError
+ * (unknown 'mode', 'multiple' with 'save', non-string or NUL-containing 'title' / 'default_path').
  *
  * @param array{mode?: string, multiple?: bool, title?: string, default_path?: string,
  *              filters?: list<array{name: string, extensions: list<string>}>} $options
@@ -263,12 +274,13 @@ function vio_a11y_update(VioContext|VioWindow $context, array $update): bool {}
 function vio_on_a11y_action(VioContext|VioWindow $context, callable $callback): void {}
 
 /**
- * A system webview (WebView2, WKWebView, WPE WebKit) as a child view of the window, above its swapchain.
+ * A system webview (WKWebView, WPE WebKit / WebKitGTK; WebView2 on Windows is not implemented yet) as a child view of the window, above its swapchain.
  * Requests to the custom 'schemes' go to PHP in this process, from vio_poll_events / vio_wait_events:
  * the callback gets ['id', 'method', 'url', 'headers', 'body'] and returns ['status', 'headers', 'body']
  * (body: string, list of chunks or an iterable streamed one chunk per poll) or a string body.
  * 'bounds' [x, y, width, height] in logical units, without: the whole client area, following resizes.
- * false where vio_platform_info()['webview'] is false.
+ * At most 16 schemes; names are lowercase, start with a letter and are not http, https or file; bounds
+ * width / height 1..16384. false where vio_platform_info()['webview'] is false.
  *
  * @param array{url?: string, bounds?: array{int|float, int|float, int|float, int|float}|null, devtools?: bool, transparent?: bool, schemes?: array<string, callable(array): (array|string)>} $options
  */
@@ -349,7 +361,9 @@ function vio_wake(): void {}
  * Render into it with vio_begin($context, ['window' => $window]); window, input and size
  * functions take it in place of the context.
  * 'parent' (the context or one of its windows) keeps the window above it and closes it with it;
- * 'modal' => true also blocks the parent's input while the window is open.
+ * 'modal' => true also blocks the parent's input while the window is open (ValueError without 'parent',
+ * or with a parent of another context). Defaults: 640x480 (1..16384, else ValueError), empty title, the
+ * context's vsync / headless. False with a warning past VIO_MAX_WINDOWS windows.
  * @param array{width?: int, height?: int, title?: string, headless?: bool, vsync?: bool, parent?: VioContext|VioWindow|null, modal?: bool} $options
  */
 function vio_window(VioContext $context, array $options = []): VioWindow|false {}
@@ -427,7 +441,9 @@ function vio_on_drop(VioContext|VioWindow $context, callable $callback): void {}
 function vio_begin(VioContext $context, array $options = []): void {}
 
 /**
- * End the current frame, present to screen.
+ * End the current frame and present it. Nothing is presented when a render target is still
+ * bound or vio_begin() was called with 'present' => false; a frame begun with 'window' is
+ * presented to that window.
  */
 function vio_end(VioContext $context): void {}
 
@@ -520,6 +536,7 @@ function vio_touch_inject(VioContext|VioWindow $context, int $id, int $phase, fl
 /**
  * Set cursor mode: VIO_CURSOR_NORMAL (0), VIO_CURSOR_DISABLED (1), VIO_CURSOR_HIDDEN (2).
  * Disabled mode hides the cursor, confines it, and enables raw mouse motion for FPS controls.
+ * Any other value means VIO_CURSOR_NORMAL.
  */
 function vio_set_cursor_mode(VioContext|VioWindow $context, int $mode): void {}
 
@@ -621,7 +638,9 @@ function vio_set_windowed(VioContext $context): void {}
 /**
  * Switch to exclusive fullscreen mode.
  *
- * @param int $monitor Monitor index (from vio_monitors); -1 = primary monitor.
+ * A custom size applies only when both $width and $height are > 0, otherwise the monitor's native mode is used.
+ *
+ * @param int $monitor Monitor index (from vio_monitors); -1 or out of range = primary monitor.
  * @param int $width   Desired fullscreen width in pixels; 0 = the monitor's
  *                     native mode. Should be a mode listed by vio_video_modes;
  *                     GLFW falls back to the closest supported mode otherwise.
@@ -655,7 +674,7 @@ function vio_window_size(VioContext|VioWindow $context): array {}
  * Returns the platform-native window handle as an integer:
  *   - macOS:   NSWindow* — pass to Metal\CAMetalLayer::createFromWindow().
  *   - Windows: HWND.
- *   - Linux:   X11 Window XID.
+ *   - Linux:   X11 Window XID, on Wayland the wl_surface pointer.
  *
  * Returns 0 if no window exists or the platform is unsupported.
  */
@@ -748,6 +767,8 @@ function vio_pixel_ratio(VioContext|VioWindow $context): float {}
  *   - 'index_type' (int, optional) - for an int array VIO_INDEX_UINT32 forces 32-bit
  *     indices; for a string it declares the packed width, VIO_INDEX_UINT16 or
  *     VIO_INDEX_UINT32 (default)
+ *   - 'adjacency' (bool, optional) - the indices describe plain primitives; vio builds the
+ *     adjacency index list for VIO_*_ADJACENCY topologies (each vertex duplicated per triangle)
  * @return VioMesh|false Mesh object, or false (with a warning) on failure
  */
 function vio_mesh(VioContext $context, array $config): VioMesh|false {}
@@ -806,7 +827,7 @@ function vio_shader_cache_stats(): array {}
  * 'shader_model' => int (D3D12: 6 with DXC / DXIL, 5 with FXC; D3D11: 5; 0 elsewhere),
  * 'shader_model_version' => int (compile profile as major * 10 + minor: D3D12 60..69, 610 for 6.10, with DXC,
  * 51 with FXC; D3D11 50; 0 elsewhere), 'agility_sdk' => int (D3D12: the Agility SDK version
- * the device runs on, 0 = OS runtime; 0 elsewhere)].
+ * the device runs on, 0 = OS runtime; 0 elsewhere), 'hdr_composite' => bool (HDR composite layer in use)].
  */
 function vio_swapchain_info(VioContext $context): array {}
 
@@ -955,8 +976,8 @@ function vio_bind_acceleration_structure(VioContext $context, VioAccelerationStr
  * D3D12 exports: vio_raygen, vio_miss / vio_miss<k>, vio_closest_hit /
  * vio_closest_hit<k> (+ vio_any_hit / vio_any_hit<k>), vio_callable<k>.
  * $desc keys: 'raygen', 'miss', 'closest_hit' (GLSL, GL_EXT_ray_tracing,
- * required), 'any_hit' (GLSL, optional), 'max_recursion' (int, default 1),
- * 'payload_size' (bytes, default 32, D3D12 only), 'hlsl' (string, D3D12).
+ * required), 'any_hit' (GLSL, optional), 'max_recursion' (int 1..31, default 1),
+ * 'payload_size' (bytes 4..4096, default 32, used by D3D12 only; ValueError outside the range on every backend), 'hlsl' (string, D3D12).
  * Vulkan (VK_KHR_ray_tracing_pipeline) compiles the GLSL stages. D3D12 (DXR 1.0,
  * needs vio_create(['shader_model' => 6])) compiles 'hlsl' as one DXC library
  * (lib_6_3) with the exports vio_raygen, vio_miss, vio_closest_hit and, when
@@ -971,8 +992,8 @@ function vio_bind_acceleration_structure(VioContext $context, VioAccelerationStr
 function vio_rt_pipeline(VioContext $context, array $desc): VioRtPipeline|false {}
 
 /**
- * Bind a storage buffer (vio_storage_buffer) at $binding (0..15, up to 8 per
- * pipeline) for the following vio_trace_rays of $pipeline. Read the result
+ * Bind a storage buffer (vio_storage_buffer) at $binding (0..15; buffers and
+ * textures together at most 16 per pipeline) for the following vio_trace_rays of $pipeline. Read the result
  * with vio_storage_buffer_read().
  */
 function vio_rt_bind_buffer(VioContext $context, VioRtPipeline $pipeline, VioBuffer $buffer, int $binding): void {}
@@ -1128,8 +1149,8 @@ function vio_set_shading_rate(VioContext $context, int $rate): bool {}
  * VIO_SHADING_RATE_* byte per screen tile, row by row ($tilesX * $tilesY bytes, the
  * tile edge is vio_shading_rate_tile_size()). Each tile shades at the coarser of its
  * own rate and the set / per-primitive rate (combiner MAX). Sticky across frames like
- * vio_set_shading_rate; null clears it. False where the feature is 0 or the bytes do
- * not match the tile count.
+ * vio_set_shading_rate; null clears it. $tilesX and $tilesY (1..4096) are required with
+ * non-null $rates. False where the feature is 0 or the bytes do not match the tile count.
  */
 function vio_set_shading_rate_image(VioContext $context, ?string $rates, int $tilesX = 0, int $tilesY = 0): bool {}
 
@@ -1476,8 +1497,10 @@ function vio_shader_reflect(VioShader $shader): array|false {}
  *                                               // MRT: blend mode / VIO_COLOR_* mask PER colour attachment
  *                                               //   (missing entries fall back to 'blend' / 'color_mask')
  *                      'stencil' => ['func' => VIO_CMP_*, 'ref' => int, 'read_mask' => int, 'write_mask' => int,
- *                                     'pass' => VIO_STENCIL_*, 'fail' => VIO_STENCIL_*, 'depth_fail' => VIO_STENCIL_*],
- *                                               // stencil test (VIO_FEATURE_STENCIL): giving the array enables it;
+ *                                     'pass' => VIO_STENCIL_*, 'fail' => VIO_STENCIL_*, 'depth_fail' => VIO_STENCIL_*,
+ *                                     'enabled' => bool],
+ *                                               // stencil test (VIO_FEATURE_STENCIL): giving the array enables it
+ *                                               //   ('enabled' => false switches it off again);
  *                                               //   defaults ALWAYS / 0 / 0xFF / 0xFF / KEEP. The depth attachment carries
  *                                               //   8 stencil bits, vio_clear resets them to 0. Same ops for front + back.
  *                      'patch_vertices' => int] // control points per patch for VIO_PATCHES (1..32, default 3);
@@ -1520,7 +1543,10 @@ function vio_texture(VioContext $context, array $config): VioTexture|false {}
  * one; a backend that ever lacks the upload path returns false. Bind it with
  * vio_bind_texture() and sample it with a sampler3D.
  *
- * @param array $config ['data' => string, 'width' => int, 'height' => int, 'depth' => int], plus optional 'filter', 'wrap' (default CLAMP)
+ * @param array $config ['data' => string, 'width' => int, 'height' => int, 'depth' => int], plus optional
+ *   'filter', 'wrap' (default CLAMP), 'anisotropy' (1..16) and 'storage' (bool): with 'storage' => true the
+ *   volume is usable as a compute storage image (vio_compute_bind_image), 'data' becomes optional and
+ *   the volume starts zeroed; without 'storage' 'data' is required.
  * @return VioTexture|false Texture object or false on failure / unsupported backend
  */
 function vio_texture_3d(VioContext $context, array $config): VioTexture|false {}
@@ -1603,7 +1629,9 @@ function vio_compute_pipeline(VioContext $context, array $config): VioComputePip
  * @param array $config ['size' => int]            // zeroed UAV output
  *                       + 'indirect' => bool      // usable as vio_draw_indirect() argument buffer
  *                       | ['data' => string]       // SRV input (binary)
- *                       , optional ['stride' => int] // element stride (default 4)
+ *                       , optional ['stride' => int] // element stride, passed on as given (0 = the backend's
+ *                                                    //   default; D3D11 / D3D12 bind with 4)
+ * With both 'data' and 'size', 'data' wins. A zero-length buffer returns false with a warning.
  * @return VioBuffer|false
  */
 function vio_storage_buffer(VioContext $context, array $config): VioBuffer|false {}
@@ -1656,13 +1684,6 @@ function vio_compute_wait(VioContext $context): void {}
 function vio_storage_buffer_read(VioContext $context, VioBuffer $buffer): string|false {}
 
 /**
- * Bind a compute-written storage buffer to the GRAPHICS pipeline so the vertex
- * stage can read it (per-instance model matrices via gl_InstanceIndex) — no
- * GPU->CPU readback. Call between vio_bind_pipeline and
- * vio_draw_instanced_from_buffer. $access is VIO_COMPUTE_READ (read-only).
- * No-op (E_NOTICE) when the backend lacks VIO_FEATURE_VERTEX_STORAGE.
- */
-/**
  * Writable storage buffer for the fragment stage (VIO_FEATURE_FRAGMENT_STORAGE,
  * OPEN-ITEMS-PLAN A15): $buffer (vio_storage_buffer) at the fragment shader's
  * layout(std430, binding = $binding) buffer block (0..3; writes and atomics), for
@@ -1673,6 +1694,13 @@ function vio_storage_buffer_read(VioContext $context, VioBuffer $buffer): string
  */
 function vio_bind_fragment_storage_buffer(VioContext $context, ?VioBuffer $buffer, int $binding): bool {}
 
+/**
+ * Bind a compute-written storage buffer to the GRAPHICS pipeline so the vertex
+ * stage can read it (per-instance model matrices via gl_InstanceIndex) — no
+ * GPU->CPU readback. Call between vio_bind_pipeline and
+ * vio_draw_instanced_from_buffer. $access is VIO_COMPUTE_READ (read-only).
+ * No-op (E_NOTICE) when the backend lacks VIO_FEATURE_VERTEX_STORAGE.
+ */
 function vio_bind_storage_buffer(VioContext $context, VioBuffer $buffer, int $binding, int $access): void {}
 
 /**
@@ -1777,7 +1805,7 @@ function vio_upscale(VioContext $context, VioRenderTarget|VioTexture $source, ?V
  */
 function vio_upscale_jitter(int $frame, int $phases = 8): array {}
 
-/** ['spatial' => 'portable' | 'metalfx', 'temporal' => 'portable' | 'metalfx'] */
+/** ['spatial' => 'portable' | 'metalfx', 'temporal' => 'portable'] (MetalFX is spatial only) */
 function vio_upscale_info(VioContext $context): array {}
 
 /**
@@ -1863,6 +1891,8 @@ function vio_upscaler_prepare(VioContext $context, int $provider): bool {}
  *                   0.62 ms, J/K 1.80 ms, M 3.41 ms, L 5.45 ms. A letter the provider
  *                   does not have: false with a warning (FSR 3.1 has none);
  *                   anything but one letter: ValueError.
+ * Unknown 'provider' / 'quality', a display size outside 1..16384 or a render size above the display size
+ * throw a ValueError; with only one of render_width / render_height the other comes from the quality.
  * False with a warning when the provider is not supported (see vio_upscaler_info).
  * Destroyed by unset() / vio_upscaler_destroy() / vio_destroy().
  */
@@ -1990,7 +2020,9 @@ function vio_video_frame(string $path, int $index): array|false {}
 /**
  * Create a live stream to an RTMP or SRT endpoint.
  *
- * @param array $config ['url' => string, 'fps' => int, 'bitrate' => int, 'codec' => string, 'format' => string]
+ * @param array $config ['url' => string, 'fps' => int (default 30), 'bitrate' => int (default 2000000),
+ *                      'codec' => string, 'format' => string]; non-positive fps / bitrate fall back to the
+ *                      defaults, codec and format go to the encoder as given
  * @return VioStream|false Stream object or false on failure
  */
 function vio_stream(VioContext $context, array $config): VioStream|false {}
@@ -2197,7 +2229,7 @@ function vio_save_screenshot(VioContext $context, string $path): bool {}
  *
  * Returns an associative array:
  *   'name'       => string : GPU description (e.g. "NVIDIA GeForce RTX 3060"),
- *                            '' if unknown (non-D3D12 backend, or not yet init).
+ *                            '' if unknown (no context open yet).
  *   'vram_bytes' => int    : dedicated video memory in bytes, 0 if unknown.
  *   'ram_bytes'  => int    : total physical system RAM in bytes, 0 if unknown.
  *
@@ -2207,15 +2239,21 @@ function vio_save_screenshot(VioContext $context, string $path): bool {}
  * MTLDevice on Metal, GL_RENDERER on OpenGL (no VRAM figure). Without a context
  * the name is empty. 'ram_bytes' is filled on every backend.
  *
- * @return array|false false only on hard failure.
+ * @return array Always an array.
  */
 function vio_gpu_info(): array|false {}
 
 /**
  * Compare two images pixel-by-pixel for visual regression testing.
  *
- * @param array|null $options ['threshold' => float] (0.0 = exact match, 1.0 = all different)
- * @return array|false Array with 'passed', 'diff_ratio', 'diff_pixels', 'width', 'height', 'diff_data'
+ * A pixel counts as different when any channel differs at all (no per-pixel tolerance).
+ *
+ * @param array|null $options ['threshold' => float] largest allowed ratio of different pixels,
+ *                            default 0.01 (0.0 = exact match, 1.0 = everything may differ)
+ * @return array|false Array with 'passed' (diff_ratio <= threshold), 'diff_ratio', 'diff_pixels',
+ *                     'width', 'height', 'diff_data'. When the sizes differ only 'passed' (false),
+ *                     'diff_ratio' (1.0), 'diff_pixels' and 'error' are set. False with a warning
+ *                     when an image cannot be loaded.
  */
 function vio_compare_images(string $reference, string $current, ?array $options = null): array|false {}
 
@@ -2281,7 +2319,8 @@ function vio_audio_load(string $path): VioSound|false {}
  * 'position' / 'velocity' / 'direction' => [x, y, z], 'doppler' => float,
  * 'attenuation' => 'none'|'inverse'|'linear'|'exponential', 'min_distance',
  * 'max_distance', 'rolloff', 'min_gain', 'max_gain' => float. Invalid spatial
- * options throw a ValueError/TypeError and leave the sound untouched.
+ * options throw a ValueError/TypeError and leave the sound untouched. Playing restarts the sound
+ * from the beginning; 'pan' and 'pitch' are applied as given, without validation.
  *
  * @param array|null $options ['volume' => float, 'loop' => bool, 'pan' => float, 'pitch' => float, + spatial options]
  */
@@ -2407,6 +2446,7 @@ function vio_audio_listener_state(): array|false {}
  * and return them as interleaved 32-bit float PCM (unpack('g*')). The mix advances only
  * through this call – deterministic, for tests and offline rendering.
  *
+ * @param int $frames 0..2880000 (ValueError otherwise); the tail is zero-padded if the engine yields fewer
  * @return string|false false (with a warning) when the engine is not offline
  */
 function vio_audio_render(int $frames): string|false {}
@@ -2492,6 +2532,9 @@ function vio_audio_decode(string $source, array $options = []): array|false {}
  *   'signal' => 'auto'|'voice'|'music', 'complexity' => 0..10 (10), 'vbr' => bool (true), 'frame_ms' => 10|20|40|60 (20), 'serial' => int.
  * Vorbis: any rate. Options: 'quality' => -0.1..1.0 (0.5 = oggenc -q5), 'bitrate' => int (managed ABR instead of quality), 'serial' => int.
  *
+ * $channels must be 1 or 2 and the PCM length a multiple of 2 * $channels, an unknown codec / 'application' /
+ * 'signal' is a ValueError, a non-int integer option a TypeError.
+ *
  * @param string $codec 'opus' or 'vorbis'
  * @return string|false The .opus / .ogg file bytes, or false (with a warning) on failure
  */
@@ -2527,6 +2570,7 @@ function vio_texture_load_async(string $path, array $options = []): mixed {}
  *
  * Returns null if still loading, false on failure, or an array with
  * 'width', 'height', and 'data' keys (plus 'srgb' when requested) on success.
+ * The result is returned once: the handle is consumed and later polls return false.
  *
  * @param resource $handle Handle from vio_texture_load_async()
  * @return array|null|false Load result, null if pending, false on failure
@@ -2571,7 +2615,9 @@ function vio_texture_size(VioTexture $texture): array {}
 
 /**
  * Upload a sub-region (default: whole texture) into an existing 2D texture.
- * $data is width*height*channels bytes, top-down, tightly packed.
+ * $data is width*height*channels bytes, top-down, tightly packed. A width / height <= 0 extends
+ * to the texture edge. False with a warning for render-target, 3D, array and block-compressed
+ * textures, a region outside the texture, or too little data.
  */
 function vio_texture_update(VioContext $context, VioTexture $texture, string $data, int $x = 0, int $y = 0, int $width = 0, int $height = 0): bool {}
 
@@ -2588,6 +2634,8 @@ function vio_viewport(VioContext $context, int $x, int $y, int $width, int $heig
  * or in the vertex stage with VIO_FEATURE_VERTEX_LAYER, picks the viewport per primitive;
  * primitives that do not write it use viewport 0. vio_viewport() returns to one viewport.
  * Typical use: every CSM cascade into one shadow atlas in a single pass.
+ * False with a warning for an empty list, more than VIO_MAX_VIEWPORTS entries, an entry that is not
+ * [x, y, width, height] with width / height > 0, or more than one entry without the feature.
  *
  * @param array $viewports [[x, y, width, height], ...]
  */
@@ -2612,6 +2660,11 @@ function vio_draw_instanced(VioContext $context, VioMesh $mesh, array|string $ma
  *
  * @param array $config ['width' => int, 'height' => int, 'depth_only' => bool, 'hdr' => bool,
  *                      'samples' => int, 'cube' => bool, 'size' => int, 'mipmaps' => bool,
+ *                      // width / height default to 1024; for 'cube', 'size' sets both
+ *                      'depth_reduction' => VIO_DEPTH_REDUCE_MAX (default) | VIO_DEPTH_REDUCE_MIN,
+ *                      //   only with 'depth_only': how a multisampled depth target resolves into the
+ *                      //   sampled depth; 'mipmaps' on a plain 2D depth_only target builds a Hi-Z chain
+ *                      //   (VIO_FEATURE_DEPTH_MIPMAPS, vio_generate_mipmaps)
  *                      'attachments' => int[],  // MRT: 1..VIO_MAX_COLOR_ATTACHMENTS (8) VIO_FORMAT_* colour
  *                                               //      attachments (fragment layout(location = i) out); needs
  *                                               //      VIO_FEATURE_MRT (Vulkan: maxColorAttachments of the device)
@@ -2627,7 +2680,7 @@ function vio_draw_instanced(VioContext $context, VioMesh $mesh, array|string $ma
  *                                               //   stencil; single-sample 2D, no mipmaps. Needs
  *                                               //   VIO_FEATURE_DEPTH_STORAGE (D3D12 with UAVs of depth,
  *                                               //   Agility SDK 1.621, device dependent).
- *                      'layers' => int]         // 2..64: 2D array target (colour or depth_only, every layer with its
+ *                      'layers' => int]         // 1..64 (1 = no array; otherwise warning + false): 2D array target (colour or depth_only, every layer with its
  *                                               //   own depth; single attachment, single-sampled, no mips). Bind one
  *                                               //   layer with vio_bind_render_target($ctx, $rt, $layer), read it with
  *                                               //   vio_read_render_target($rt, $layer), sample the whole array as
@@ -2691,7 +2744,8 @@ function vio_render_target_cubemap(VioRenderTarget $target): VioCubemap|false {}
 /**
  * CPU readback of a render target as top-down RGBA8 (width*height*4 bytes).
  * Depth-only targets return depth as a grey ramp; cube targets read one face.
- * Works inside a frame.
+ * Works inside a frame. False with a warning for a $face on a target that is neither cube nor
+ * array (or past its last layer), an out-of-range $attachment, or 'raw' on a depth_only target.
  *
  * ['raw' => true]: the colour attachment's texels in its own format instead -
  * width * height * bytes-per-texel (RGBA16F 8, RGBA32F 16, RG16F / R32F /
@@ -2712,8 +2766,10 @@ function vio_generate_mipmaps(VioContext $context, VioRenderTarget|VioTexture|Vi
 /**
  * Create a cubemap texture from 6 face images or raw pixel data.
  *
- * File-based: $config = ['faces' => string[6]] (paths in +X,-X,+Y,-Y,+Z,-Z order)
+ * File-based: $config = ['faces' => string[6]] (paths in +X,-X,+Y,-Y,+Z,-Z order). With 'width' and
+ * 'height' the 'faces' entries are raw RGBA8 strings (width*height*4 bytes) instead of paths.
  * Procedural: $config = ['pixels' => array[6], 'width' => int, 'height' => int] (RGBA bytes per face)
+ * 'faces' and 'pixels' need exactly 6 entries. 'mipmaps' => true builds the full mip chain.
  *
  * @param array $config Cubemap configuration
  * @return VioCubemap|false Cubemap object or false on failure
