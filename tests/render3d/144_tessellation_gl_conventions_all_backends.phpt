@@ -92,8 +92,8 @@ function iso_hardware(string $backend): string {
     global $VS, $FS, $ISO_TCS, $ISO_TES;
     $ctx = @vio_create($backend, ["width" => 256, "height" => 256, "headless" => false, "vsync" => false]);
     if (!$ctx) return "skip (unavailable)";
-    if ($name === 'vulkan' && PHP_OS_FAMILY === 'Darwin') { vio_destroy($ctx); return "skip (MoltenVK)"; }
-    if ($name === 'opengl' && (vio_gl_info($ctx)['glsl'] ?? 450) < 450) { vio_destroy($ctx); return "skip (GLSL < 450)"; }
+    if ($backend === 'vulkan' && PHP_OS_FAMILY === 'Darwin') { vio_destroy($ctx); return "skip (MoltenVK)"; }
+    if ($backend === 'opengl' && (vio_gl_info($ctx)['glsl'] ?? 450) < 450) { vio_destroy($ctx); return "skip (GLSL < 450)"; }
     $gpu = vio_gpu_info()['name'] ?? '';
     if ($gpu === '' || stripos($gpu, 'Basic Render') !== false) { vio_destroy($ctx); return "skip (WARP)"; }
     if (vio_framebuffer_size($ctx) !== [256, 256]) { vio_destroy($ctx); return "skip (window is not 256x256)"; }
