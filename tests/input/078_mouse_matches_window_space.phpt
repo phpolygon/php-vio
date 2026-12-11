@@ -5,6 +5,16 @@ vio
 --SKIPIF--
 <?php
 require __DIR__ . '/../skipif_gl.inc';
+/* Cocoa reports the raw cursor in points, not framebuffer pixels. The test
+ * feeds the framebuffer size in as the raw cursor and forces the scale, which
+ * only matches where both are the same unit. On a scaled Cocoa display
+ * (Retina) the forced 1.25 contradicts the real factor, so skip there. */
+putenv('VIO_FORCE_CONTENT_SCALE');
+$__c = vio_create('opengl', ['width' => 64, 'height' => 48, 'title' => 'probe']);
+if ($__c) {
+    if (vio_platform() === 'cocoa' && vio_content_scale($__c) !== [1.0, 1.0]) die('skip Cocoa reports the cursor in points on a scaled display');
+    vio_destroy($__c);
+}
 ?>
 --ENV--
 VIO_FORCE_CONTENT_SCALE=1.25
