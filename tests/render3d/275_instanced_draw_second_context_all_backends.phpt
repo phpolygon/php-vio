@@ -13,6 +13,7 @@ function one_context(string $name, int $instances): string
     $ctx = @vio_create($name, ['width' => 32, 'height' => 32, 'headless' => true, 'vsync' => false]);
     if ($ctx && vio_backend_name($ctx) !== $name) { vio_destroy($ctx); $ctx = null; }
     if (!$ctx) return 'skip';
+    if ($name === 'opengl' && (vio_gl_info($ctx)['glsl'] ?? 450) < 450) { vio_destroy($ctx); return 'skip'; }
     if (!vio_supports_feature($ctx, VIO_FEATURE_3D_PIPELINE)) { vio_destroy($ctx); return 'skip'; }
     $warn = [];
     set_error_handler(function (int $no, string $msg) use (&$warn) { $warn[] = $msg; return true; });

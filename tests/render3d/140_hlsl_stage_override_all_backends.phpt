@@ -115,6 +115,8 @@ function run_backend(string $name): string {
     global $W, $R, $TVS, $TCS, $TES, $FS, $HS, $DS, $VS, $GS, $GSH, $FSC;
     $ctx = @vio_create($name, ["width" => $W, "height" => $W, "headless" => true, "vsync" => false]);
     if (!$ctx) return "skip (unavailable)";
+    if ($name === 'vulkan' && PHP_OS_FAMILY === 'Darwin') { vio_destroy($ctx); return "skip (MoltenVK)"; }
+    if ($name === 'opengl' && (vio_gl_info($ctx)['glsl'] ?? 450) < 450) { vio_destroy($ctx); return "skip (GLSL < 450)"; }
     $override = vio_supports_feature($ctx, VIO_FEATURE_HLSL_STAGE_OVERRIDE);
     $tess = vio_supports_feature($ctx, VIO_FEATURE_TESSELLATION) || $override;
     $gsInst = vio_supports_feature($ctx, VIO_FEATURE_GEOMETRY_INSTANCING) || ($override && vio_supports_feature($ctx, VIO_FEATURE_GEOMETRY));

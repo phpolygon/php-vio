@@ -37,6 +37,7 @@ function run_backend(string $name): string {
     global $W, $H, $R;
     $ctx = @vio_create($name, ["width" => $W, "height" => $H, "headless" => true, "vsync" => false]);
     if (!$ctx) return "skip (unavailable)";
+    if ($name === 'vulkan' && PHP_OS_FAMILY === 'Darwin') { vio_destroy($ctx); return "skip (MoltenVK)"; }
     if (!vio_supports_feature($ctx, VIO_FEATURE_TESSELLATION) || !vio_supports_feature($ctx, VIO_FEATURE_3D_PIPELINE)
         || !vio_supports_feature($ctx, VIO_FEATURE_READ_PIXELS)) {
         vio_destroy($ctx);

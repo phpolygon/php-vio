@@ -37,6 +37,7 @@ function run_backend(string $name, bool $hardware = false): string {
      * (its framebuffer may not be $W wide, so only the timing is checked). */
     $ctx = @vio_create($name, ["width" => $W, "height" => $W, "headless" => !$hardware, "vsync" => false]);
     if (!$ctx) return "skip (unavailable)";
+    if ($name === 'opengl' && (vio_gl_info($ctx)['glsl'] ?? 450) < 450) { vio_destroy($ctx); return "skip (GLSL < 450)"; }
     $gpu = vio_gpu_info()['name'] ?? '';
     if ($hardware && ($gpu === '' || stripos($gpu, 'Basic Render') !== false)) { vio_destroy($ctx); return "skip (WARP)"; }
     if (!vio_supports_feature($ctx, VIO_FEATURE_RENDER_TARGET_CUBE)) { vio_destroy($ctx); return "skip (no cube targets)"; }

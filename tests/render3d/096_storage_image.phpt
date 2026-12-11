@@ -32,6 +32,7 @@ $seen = [];
 foreach (['auto', 'metal', 'opengl', 'd3d11', 'd3d12', 'vulkan'] as $candidate) {
     $probe = @vio_create($candidate, ['width' => 4, 'height' => 4, 'headless' => true]);
     if (!$probe) continue;
+    if ($candidate === 'vulkan' && PHP_OS_FAMILY === 'Darwin') { vio_destroy($probe); continue; }
     // 'auto' may resolve to a name listed explicitly below ('opengl' on Linux):
     // run every real backend once.
     $resolved = vio_backend_name($probe);

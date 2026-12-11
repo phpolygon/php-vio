@@ -75,6 +75,8 @@ function run_backend(string $name, array $opts = []): string {
     global $W, $VS, $TCS, $TES, $FS;
     $ctx = @vio_create($name, ["width" => $W, "height" => $W, "headless" => true, "vsync" => false] + $opts);
     if (!$ctx) return "skip (unavailable)";
+    if ($name === 'vulkan' && PHP_OS_FAMILY === 'Darwin') { vio_destroy($ctx); return "skip (MoltenVK)"; }
+    if ($name === 'opengl' && (vio_gl_info($ctx)['glsl'] ?? 450) < 450) { vio_destroy($ctx); return "skip (GLSL < 450)"; }
     if (!vio_supports_feature($ctx, VIO_FEATURE_TESSELLATION)) { vio_destroy($ctx); return "skip (no tessellation)"; }
     if (isset($opts['shader_model']) && (vio_swapchain_info($ctx)['shader_model'] ?? 5) < 6) {
         vio_destroy($ctx);

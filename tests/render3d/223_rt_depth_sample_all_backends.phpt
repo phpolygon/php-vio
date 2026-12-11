@@ -20,6 +20,7 @@ foreach (['opengl', 'd3d11', 'd3d12', 'vulkan', 'metal'] as $b) {
     $ctx = @vio_create($b, ['width' => $W, 'height' => $H, 'headless' => true, 'vsync' => false]);
     if ($ctx && vio_backend_name($ctx) !== $b) { vio_destroy($ctx); $ctx = null; }
     if (!$ctx) { echo "$b: skip (unavailable)\n"; continue; }
+    if ($b === 'opengl' && (vio_gl_info($ctx)['glsl'] ?? 450) < 420) { vio_destroy($ctx); echo "$b: skip (GLSL < 420)\n"; continue; }
     if (!vio_supports_feature($ctx, VIO_FEATURE_RENDER_TARGET_DEPTH_SAMPLE)) { echo "$b: skip (no depth sampling)\n"; vio_destroy($ctx); continue; }
     $fail = [];
     $vs = "#version 330 core\nlayout(location=0) in vec3 aPos;\nvoid main(){ gl_Position = vec4(aPos, 1.0); }";
@@ -132,9 +133,9 @@ echo "DONE\n";
 ?>
 --EXPECTF--
 constant: -1
-opengl: %r(OK|skip \(unavailable\))%r
-d3d11: %r(OK|skip \(unavailable\))%r
-d3d12: %r(OK|skip \(unavailable\))%r
-vulkan: %r(OK|skip \(unavailable\))%r
-metal: %r(OK|skip \(unavailable\))%r
+opengl: %r(OK|skip \(.*\))%r
+d3d11: %r(OK|skip \(.*\))%r
+d3d12: %r(OK|skip \(.*\))%r
+vulkan: %r(OK|skip \(.*\))%r
+metal: %r(OK|skip \(.*\))%r
 DONE

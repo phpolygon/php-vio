@@ -26,6 +26,7 @@ function run_backend(string $name, array $opts = []): string {
     $ctx = @vio_create($name, ['width' => 40, 'height' => 2, 'headless' => true, 'vsync' => false] + $opts);
     if ($ctx && vio_backend_name($ctx) !== $name) { vio_destroy($ctx); $ctx = null; }
     if (!$ctx) return "skip (unavailable)";
+    if ($name === 'opengl' && (vio_gl_info($ctx)['glsl'] ?? 450) < 450) { vio_destroy($ctx); return "skip (GLSL < 450)"; }
     if (!vio_supports_feature($ctx, VIO_FEATURE_3D_PIPELINE)) { vio_destroy($ctx); return "skip (no 3D pipeline)"; }
     $s = vio_backend_info($ctx)['samplers'];
     $units = $s['total'];

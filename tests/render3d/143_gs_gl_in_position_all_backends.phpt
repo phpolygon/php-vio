@@ -48,6 +48,7 @@ function run_backend(string $name): string {
     global $W, $VS, $GS_A, $GS_B, $FS_A, $FS_B;
     $ctx = @vio_create($name, ["width" => $W, "height" => $W, "headless" => true, "vsync" => false]);
     if (!$ctx) return "skip (unavailable)";
+    if ($name === 'opengl' && (vio_gl_info($ctx)['glsl'] ?? 450) < 450) { vio_destroy($ctx); return "skip (GLSL < 450)"; }
     if (!vio_supports_feature($ctx, VIO_FEATURE_GEOMETRY) || !vio_supports_feature($ctx, VIO_FEATURE_READ_PIXELS)) {
         vio_destroy($ctx);
         return "skip (no geometry stage)";

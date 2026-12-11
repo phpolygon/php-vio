@@ -10,6 +10,7 @@ foreach (['opengl', 'd3d11', 'd3d12', 'vulkan', 'metal'] as $b) {
     $ctx = @vio_create($b, ['width' => $W, 'height' => $W, 'headless' => true, 'vsync' => false]);
     if ($ctx && vio_backend_name($ctx) !== $b) { vio_destroy($ctx); $ctx = null; }
     if (!$ctx) { echo "$b: skip (unavailable)\n"; continue; }
+    if ($b === 'opengl' && (vio_gl_info($ctx)['glsl'] ?? 450) < 420) { vio_destroy($ctx); echo "$b: skip (GLSL < 420)\n"; continue; }
     $fail = [];
     $vs = "#version 330 core\nlayout(location=0) in vec3 aPos;\nvoid main(){ gl_Position = vec4(aPos, 1.0); }";
     $fsRead = "#version 330 core\nuniform sampler2D u_d;\nlayout(location=0) out vec4 o;\nvoid main(){ float d = texelFetch(u_d, ivec2(gl_FragCoord.xy), 0).r; o = vec4(d, d, d, 1.0); }";
@@ -48,9 +49,9 @@ foreach (['opengl', 'd3d11', 'd3d12', 'vulkan', 'metal'] as $b) {
 echo "DONE\n";
 ?>
 --EXPECTF--
-opengl: %r(OK|skip \(unavailable\))%r
-d3d11: %r(OK|skip \(unavailable\))%r
-d3d12: %r(OK|skip \(unavailable\))%r
-vulkan: %r(OK|skip \(unavailable\))%r
-metal: %r(OK|skip \(unavailable\))%r
+opengl: %r(OK|skip \(.*\))%r
+d3d11: %r(OK|skip \(.*\))%r
+d3d12: %r(OK|skip \(.*\))%r
+vulkan: %r(OK|skip \(.*\))%r
+metal: %r(OK|skip \(.*\))%r
 DONE

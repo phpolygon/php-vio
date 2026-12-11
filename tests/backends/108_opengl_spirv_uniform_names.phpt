@@ -4,6 +4,9 @@ OpenGL: vio_set_uniform() reaches UBO-block members, default-block uniforms and 
 <?php
 if (!extension_loaded('vio')) die('skip vio not loaded');
 require __DIR__ . '/../skipif_gl.inc';
+$__c = vio_create('opengl', ['width' => 8, 'height' => 8, 'headless' => true]);
+if ((vio_gl_info($__c)['glsl'] ?? 450) < 450) die('skip GLSL < 450');
+vio_destroy($__c);
 ?>
 --FILE--
 <?php

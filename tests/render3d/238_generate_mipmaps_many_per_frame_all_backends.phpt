@@ -31,7 +31,9 @@ foreach (['auto', 'metal', 'opengl', 'd3d11', 'd3d12', 'vulkan'] as $candidate) 
     $probe = @vio_create($candidate, ['width' => 4, 'height' => 4, 'headless' => true]);
     if (!$probe) continue;
     $resolved = vio_backend_name($probe);
+    $tooOld = $resolved === 'opengl' && (vio_gl_info($probe)['glsl'] ?? 450) < 450;
     vio_destroy($probe);
+    if ($tooOld) continue;
     if (in_array($resolved, $seen, true)) continue;
     $seen[] = $resolved;
     $runs[] = [$candidate, $resolved, []];
