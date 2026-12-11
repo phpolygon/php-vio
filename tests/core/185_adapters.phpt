@@ -34,7 +34,6 @@ foreach (['d3d11', 'd3d12', 'vulkan', 'metal', 'opengl'] as $b) {
     $ctx = @vio_create($b, ['width' => 16, 'height' => 16, 'headless' => true, 'vsync' => false]);
     if ($ctx && vio_backend_name($ctx) !== $b) { vio_destroy($ctx); $ctx = null; }
     if (!$ctx) { echo "$b: skip (unavailable)\n"; continue; }
-    if ($b === 'vulkan' && PHP_OS_FAMILY === 'Darwin') { vio_destroy($ctx); echo "$b: skip (MoltenVK)\n"; continue; }
     $info = vio_backend_info($ctx);
     $list = vio_adapters($b)[$b] ?? [];
     $hit = array_filter($list, fn($a) => $a['vendor_id'] === $info['vendor_id'] && $a['name'] === $info['device']);
