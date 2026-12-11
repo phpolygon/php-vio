@@ -1,3 +1,11 @@
+## [2.50.4](https://github.com/phpolygon/php-vio/compare/v2.50.3...v2.50.4) (2026-12-11)
+
+
+### Bug Fixes
+
+* **audio:** Accept null for the options of vio_audio_play ([c314141](https://github.com/phpolygon/php-vio/commit/c314141f4ad75c652e91a3af5b05af39616e2075))
+* **vulkan:** List MoltenVK devices in vio_adapters ([71d3a5f](https://github.com/phpolygon/php-vio/commit/71d3a5f0794371f86a8c19381ce1092216fb23bb))
+
 ## [2.50.3](https://github.com/phpolygon/php-vio/compare/v2.50.2...v2.50.3) (2026-12-11)
 
 
