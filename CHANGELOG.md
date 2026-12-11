@@ -1,3 +1,16 @@
+## [2.50.3](https://github.com/phpolygon/php-vio/compare/v2.50.2...v2.50.3) (2026-12-11)
+
+
+### Bug Fixes
+
+* **stub:** Bring outdated docblocks in line with the implementation ([1358b69](https://github.com/phpolygon/php-vio/commit/1358b69c27c4458efb08bc442e40e2185ecbd7ac)), closes [#152](https://github.com/phpolygon/php-vio/issues/152)
+* **stub:** Complete the docblocks of all public functions ([196258c](https://github.com/phpolygon/php-vio/commit/196258c8f9eac247da856aab173fd20760078c28)), closes [#152](https://github.com/phpolygon/php-vio/issues/152)
+* **stub:** Describe the remaining thin docblocks ([3b097cc](https://github.com/phpolygon/php-vio/commit/3b097cc323e3115794908d318424653f7fe4319d)), closes [#152](https://github.com/phpolygon/php-vio/issues/152)
+* **stub:** Describe window state, render target stack and audio functions ([d8d7392](https://github.com/phpolygon/php-vio/commit/d8d7392df2e3e57ebd0ec8bcdd2ac5a5b6a86718))
+* **stub:** Document options of the 2D draw functions ([bcce718](https://github.com/phpolygon/php-vio/commit/bcce718b2315b6075ff673abf843ce142cf686d0)), closes [#152](https://github.com/phpolygon/php-vio/issues/152)
+* **tests:** Skip OpenGL and Vulkan cases the host cannot run ([ccc6533](https://github.com/phpolygon/php-vio/commit/ccc65336a13af68154a045839ca8bc1820591575))
+* **tests:** Use the backend parameter in the isoline hardware check of test 144 ([5433915](https://github.com/phpolygon/php-vio/commit/5433915b5d0f03856f34404744beb87e6e0618af))
+
 ## [2.50.2](https://github.com/phpolygon/php-vio/compare/v2.50.1...v2.50.2) (2026-12-09)
 
 
