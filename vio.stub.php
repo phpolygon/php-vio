@@ -57,6 +57,8 @@ function vio_create(string $backend = "auto", array $options = []): VioContext|f
 
 /**
  * Destroy a VIO context and free all associated resources.
+ *
+ * Also happens automatically when the object is freed.
  */
 function vio_destroy(VioContext $context): void {}
 
@@ -66,12 +68,16 @@ function vio_destroy(VioContext $context): void {}
 function vio_should_close(VioContext|VioWindow $context): bool {}
 
 /**
- * Request the context window to close.
+ * Request the window to close: only sets the should-close flag read by vio_should_close(). Nothing is
+ * destroyed; call vio_destroy() for that.
  */
 function vio_close(VioContext|VioWindow $context): void {}
 
 /**
- * Poll for pending window/input events.
+ * Process pending window and input events once, without waiting (vio_wait_events() waits).
+ * Updates the input state read by vio_key_*, vio_mouse_*, vio_gamepad_*, runs the registered vio_on_*
+ * callbacks and delivers accessibility actions, webview events, tray and menu events.
+ * Call it once per frame.
  */
 function vio_poll_events(VioContext $context): void {}
 
@@ -103,7 +109,8 @@ function vio_set_cursor_image(VioContext|VioWindow $context, string $rgba, int $
 /**
  * Set the window icon from RGBA images of several sizes; the platform picks
  * the best one per use. [] restores the default. On macOS this is the Dock
- * icon (windows have none); Wayland has no icons.
+ * icon (windows have none); Wayland has no icons. At most 16 images, each 1..1024 pixels per side with
+ * exactly width * height * 4 bytes (ValueError otherwise).
  *
  * @param list<array{data: string, width: int, height: int}> $images
  */
@@ -184,6 +191,8 @@ function vio_message_box(VioContext|VioWindow $context, string $title, string $m
  * ['separator' => true]. Primary is Cmd on macOS, Ctrl elsewhere. Ids are
  * unique. $on_select gets the chosen id (from vio_poll_events). [] removes the
  * menu bar. false where the platform has none (Linux: draw your own).
+ * Each top-level entry needs non-empty 'children' (no separator at top level); depth at most 8,
+ * at most 4096 items; an unparsable shortcut throws a ValueError.
  *
  * @param callable(string): void $on_select
  */
@@ -207,7 +216,8 @@ function vio_popup_menu(VioContext $context, array $items, float $x, float $y): 
  * (Linux), 'id' => a key: a notification with the same id replaces the last
  * one. false where there are none right now (vio_platform_info()
  * ['notifications']): Linux needs a notification service on the session bus,
- * macOS an app bundle. vio.app_id names the application on Linux.
+ * macOS an app bundle. vio.app_id names the application on Linux. 'id' is 1..63 bytes; title and body
+ * must not contain NUL bytes (ValueError otherwise).
  *
  * @param array{icon?: string, id?: string} $options
  */
@@ -457,48 +467,66 @@ function vio_end(VioContext $context): void {}
 function vio_gpu_flush(VioContext $context): void {}
 
 /**
- * Clear the framebuffer with a color.
+ * Clear the color and depth of the current target.
+ *
+ * Inside a frame it clears the bound target (the screen or the bound render target) immediately and
+ * does not change the remembered screen color. Before vio_begin() it only remembers the color, which
+ * is applied to the screen at the start of the frame.
+ *
+ * @param float $r Red 0.0..1.0 (default 0.1).
+ * @param float $g Green 0.0..1.0 (default 0.1).
+ * @param float $b Blue 0.0..1.0 (default 0.1).
+ * @param float $a Alpha 0.0..1.0 (default 1.0).
  */
 function vio_clear(VioContext $context, float $r = 0.1, float $g = 0.1, float $b = 0.1, float $a = 1.0): void {}
 
 /**
  * Check if a key is currently held down.
+ *
+ * @param int $key A VIO_KEY_* constant.
  */
 function vio_key_pressed(VioContext|VioWindow $context, int $key): bool {}
 
 /**
- * Check if a key was pressed this frame (not held from previous).
+ * Check if a key went down since the previous frame (true for exactly one frame, not while held).
+ *
+ * @param int $key A VIO_KEY_* constant.
  */
 function vio_key_just_pressed(VioContext|VioWindow $context, int $key): bool {}
 
 /**
- * Check if a key was released this frame.
+ * Check if a key was released since the previous frame (true for exactly one frame).
+ *
+ * @param int $key A VIO_KEY_* constant.
  */
 function vio_key_released(VioContext|VioWindow $context, int $key): bool {}
 
 /**
- * Get the current mouse position.
+ * Get the cursor position in logical window pixels, origin top left.
  *
- * @return array{0: float, 1: float}
+ * @return array{0: float, 1: float} [x, y]
  */
 function vio_mouse_position(VioContext|VioWindow $context): array {}
 
 /**
- * Get the mouse movement delta since last frame.
+ * Get the cursor movement since the last frame in logical pixels. With VIO_CURSOR_DISABLED this is the
+ * raw relative motion (mouse look).
  *
- * @return array{0: float, 1: float}
+ * @return array{0: float, 1: float} [dx, dy]
  */
 function vio_mouse_delta(VioContext|VioWindow $context): array {}
 
 /**
  * Check if a mouse button is currently pressed.
+ *
+ * @param int $button A VIO_MOUSE_* constant.
  */
 function vio_mouse_button(VioContext|VioWindow $context, int $button): bool {}
 
 /**
- * Get the scroll wheel delta for this frame.
+ * Get the scroll wheel movement accumulated for this frame.
  *
- * @return array{0: float, 1: float}
+ * @return array{0: float, 1: float} [horizontal, vertical]
  */
 function vio_mouse_scroll(VioContext|VioWindow $context): array {}
 
@@ -541,14 +569,17 @@ function vio_touch_inject(VioContext|VioWindow $context, int $id, int $phase, fl
 function vio_set_cursor_mode(VioContext|VioWindow $context, int $mode): void {}
 
 /**
- * Register a callback for key events.
+ * Register a callback for key events, called from vio_poll_events() / vio_wait_events().
+ * $action is VIO_PRESS, VIO_RELEASE or VIO_REPEAT, $mods a bit mask of VIO_MOD_*. Replaces a callback
+ * set before.
  *
  * @param callable(int $key, int $action, int $mods): void $callback
  */
 function vio_on_key(VioContext|VioWindow $context, callable $callback): void {}
 
 /**
- * Register a callback for window resize events.
+ * Register a callback for window resize events (new size in logical window pixels), called from
+ * vio_poll_events() / vio_wait_events(). Replaces a callback set before.
  *
  * @param callable(int $width, int $height): void $callback
  */
@@ -562,7 +593,8 @@ function vio_on_resize(VioContext|VioWindow $context, callable $callback): void 
 function vio_on_char(VioContext|VioWindow $context, callable $callback): void {}
 
 /**
- * Get all characters typed this frame as a UTF-8 string.
+ * Get the text typed since the last frame as a UTF-8 string (layout, dead keys and IME applied).
+ * Use this for text fields; use vio_key_pressed() for game controls.
  */
 function vio_chars_typed(VioContext|VioWindow $context): string {}
 
@@ -616,7 +648,7 @@ function vio_keyboard_show(VioContext $context): void {}
 function vio_keyboard_hide(VioContext $context): void {}
 
 /**
- * Toggle fullscreen mode.
+ * Toggle between fullscreen and the previous windowed state.
  */
 function vio_toggle_fullscreen(VioContext $context): void {}
 
@@ -681,16 +713,17 @@ function vio_window_size(VioContext|VioWindow $context): array {}
 function vio_native_window_handle(VioContext|VioWindow $context): int {}
 
 /**
- * Get the framebuffer size in pixels.
+ * Get the framebuffer size in pixels (window size times the content scale; headless contexts report
+ * the size they were created with).
  *
- * @return array{0: int, 1: int}
+ * @return array{0: int, 1: int} [width, height]
  */
 function vio_framebuffer_size(VioContext|VioWindow $context): array {}
 
 /**
- * Get the window content scale (HiDPI).
+ * Get the window content scale (HiDPI factor per axis; 1.0 for headless contexts).
  *
- * @return array{0: float, 1: float}
+ * @return array{0: float, 1: float} [x scale, y scale]
  */
 function vio_content_scale(VioContext|VioWindow $context): array {}
 
@@ -958,7 +991,8 @@ function vio_acceleration_structure_update(VioContext $context, VioAccelerationS
 
 /**
  * Bind an acceleration structure for the following draws and compute
- * dispatches at the GLSL binding of the shader's accelerationStructureEXT.
+ * dispatches at the GLSL binding of the shader's accelerationStructureEXT
+ * (VIO_FEATURE_RAY_QUERY).
  */
 function vio_bind_acceleration_structure(VioContext $context, VioAccelerationStructure $accelerationStructure, int $binding): void {}
 
@@ -1086,6 +1120,8 @@ function vio_sampler_feedback_clear(VioContext $context, VioTexture $texture): b
  * (stride 16). $maxDraws consecutive records starting at $offset bytes are issued; a record
  * with instanceCount 0 draws nothing. Create the buffer with vio_storage_buffer(['indirect'
  * => true]) (D3D11 needs the flag). Per-instance data comes from vio_bind_storage_buffer().
+ * Without the feature an E_NOTICE is raised and nothing is drawn; a warning when offset + maxDraws * stride
+ * exceeds the buffer size or a mesh shader is bound.
  */
 function vio_draw_indirect(VioContext $context, VioMesh $mesh, VioBuffer $args, int $maxDraws = 1, int $offset = 0): void {}
 
@@ -1172,7 +1208,9 @@ function vio_shading_rate_tile_size(VioContext $context): int {}
 function vio_cooperative_matrix_shapes(VioContext $context): array {}
 
 /**
- * Draw a mesh in the current frame.
+ * Draw a mesh with the bound pipeline (vio_bind_pipeline) and the uniforms / textures set so far.
+ * Must be called between vio_begin() and vio_end(). Warns when the bound shader is a mesh shader
+ * (use vio_draw_mesh_tasks()).
  */
 function vio_draw(VioContext $context, VioMesh $mesh): void {}
 
@@ -1410,7 +1448,7 @@ function vio_text_bitmap(VioFontFace|array $faces, string $text, float $size, ?a
 function vio_push_transform(VioContext $context, float $a, float $b, float $c, float $d, float $e, float $f): void {}
 
 /**
- * Pop the top transform matrix from the stack.
+ * Pop the top 2D transform pushed by vio_push_transform().
  */
 function vio_pop_transform(VioContext $context): void {}
 
@@ -1421,12 +1459,13 @@ function vio_pop_transform(VioContext $context): void {}
 function vio_push_scissor(VioContext $context, float $x, float $y, float $w, float $h): void {}
 
 /**
- * Pop the top scissor rectangle from the stack.
+ * Pop the top 2D scissor rectangle pushed by vio_push_scissor().
  */
 function vio_pop_scissor(VioContext $context): void {}
 
 /**
- * Flush all batched 2D draw calls, sorted by z-order.
+ * Flush all batched 2D draws (vio_rect, vio_circle, vio_line, vio_sprite, vio_text, ...), sorted by their
+ * 'z' option. Called automatically at vio_end(); call it earlier to interleave 2D and 3D drawing.
  */
 function vio_draw_2d(VioContext $context): void {}
 
@@ -1510,7 +1549,8 @@ function vio_shader_reflect(VioShader $shader): array|false {}
 function vio_pipeline(VioContext $context, array $config): VioPipeline|false {}
 
 /**
- * Bind a pipeline for subsequent draw calls.
+ * Bind a pipeline (shader plus fixed-function state) for the following draw calls. The pipeline
+ * stays bound across vio_end() / vio_begin() until another one is bound.
  */
 function vio_bind_pipeline(VioContext $context, VioPipeline $pipeline): void {}
 
@@ -1571,7 +1611,9 @@ function vio_texture_3d(VioContext $context, array $config): VioTexture|false {}
 function vio_texture_ktx2(VioContext $context, string $bytes, ?array $options = null): VioTexture|VioCubemap|false {}
 
 /**
- * Bind a texture to a texture slot.
+ * Bind a texture to a texture unit. $slot is a GL-style unit: each sampler of the shader reads the unit
+ * set with vio_set_uniform('name', unit) (default 0 or its layout(binding)); the unit is resolved when
+ * drawing, so binding before or after the uniform works.
  */
 function vio_bind_texture(VioContext $context, VioTexture $texture, int $slot = 0): void {}
 
@@ -1584,7 +1626,11 @@ function vio_bind_texture(VioContext $context, VioTexture $texture, int $slot = 
 function vio_uniform_buffer(VioContext $context, array $config): VioBuffer|false {}
 
 /**
- * Update buffer data.
+ * Overwrite bytes of a buffer, starting at $offset. Warns when the data does not fit the buffer
+ * (offset + length above its size) and changes nothing.
+ *
+ * @param string $data Raw bytes.
+ * @param int $offset Byte offset into the buffer.
  */
 function vio_update_buffer(VioBuffer $buffer, string $data, int $offset = 0): void {}
 
@@ -1672,7 +1718,8 @@ function vio_compute_set_uniforms(VioContext $context, VioComputePipeline $pipel
 function vio_compute_dispatch(VioContext $context, VioComputePipeline $pipeline, int $gx, int $gy, int $gz, ?array $options = null): void {}
 
 /**
- * Block until every async dispatch of this context has executed (no-op otherwise).
+ * Block until every async dispatch (vio_compute_dispatch with 'async' => true) of this context has
+ * executed. Does nothing when none is pending.
  */
 function vio_compute_wait(VioContext $context): void {}
 
@@ -1991,12 +2038,14 @@ function vio_thermal_state(): string {}
 function vio_recorder(VioContext $context, array $config): VioRecorder|false {}
 
 /**
- * Capture the current frame from the context into the recorder.
+ * Capture the current frame into the recorder; call it after vio_end() once per frame. The frame has
+ * the size the context was created with. False with a warning when the recorder is stopped, the backend
+ * cannot be read back or encoding fails.
  */
 function vio_recorder_capture(VioRecorder $recorder, VioContext $context): bool {}
 
 /**
- * Stop recording and finalize the video file.
+ * Stop recording, flush the encoder and finalize the video file.
  */
 function vio_recorder_stop(VioRecorder $recorder): void {}
 
@@ -2028,7 +2077,9 @@ function vio_video_frame(string $path, int $index): array|false {}
 function vio_stream(VioContext $context, array $config): VioStream|false {}
 
 /**
- * Push the current frame to the stream.
+ * Push the current frame to the stream; call it after vio_end() once per frame. The frame has the size
+ * the context was created with. False with a warning when the stream is stopped, the backend cannot be
+ * read back or encoding / sending fails.
  */
 function vio_stream_push(VioStream $stream, VioContext $context): bool {}
 
@@ -2203,7 +2254,7 @@ function vio_input_record_stop(VioContext $context): array {}
 function vio_input_replay(VioContext $context, array $events): void {}
 
 /**
- * Stop a running replay early and hand input back to the OS.
+ * Stop a running input replay early: replayed events end and real OS input is delivered again.
  */
 function vio_input_replay_stop(VioContext $context): void {}
 
@@ -2220,7 +2271,8 @@ function vio_input_replaying(VioContext $context): bool {}
 function vio_read_pixels(VioContext|VioWindow $context): string|false {}
 
 /**
- * Save the current framebuffer as a PNG screenshot.
+ * Save the current framebuffer as a PNG file. False with a warning when the window has no framebuffer
+ * (e.g. minimized), the readback fails or the file cannot be written.
  */
 function vio_save_screenshot(VioContext $context, string $path): bool {}
 
@@ -2275,12 +2327,14 @@ function vio_gamepads(): array {}
 function vio_gamepad_connected(int $id): bool {}
 
 /**
- * Get the name of a connected gamepad.
+ * Get the name of a connected gamepad (physical, or a virtual one from vio_virtual_gamepad_connect()),
+ * or null when no gamepad is connected in this slot.
  */
 function vio_gamepad_name(int $id): ?string {}
 
 /**
- * Get button states of a gamepad (indexed by VIO_GAMEPAD_* constants).
+ * Get the button states of a gamepad, indexed by the VIO_GAMEPAD_* button constants. Empty array when
+ * the slot is not connected. A device without a gamepad mapping returns its raw joystick buttons.
  *
  * @return bool[]
  */
@@ -2295,7 +2349,8 @@ function vio_gamepad_buttons(int $id): array {}
 function vio_gamepad_axes(int $id): array {}
 
 /**
- * Get trigger values of a gamepad.
+ * Get the trigger values of a gamepad (-1.0 released .. 1.0 fully pressed, as reported by the
+ * platform), both 0.0 when the slot is not connected.
  *
  * @return array{left: float, right: float}
  */
@@ -2327,12 +2382,12 @@ function vio_audio_load(string $path): VioSound|false {}
 function vio_audio_play(VioSound $sound, ?array $options = null): void {}
 
 /**
- * Stop a sound and rewind to the beginning.
+ * Stop a sound and rewind it to the beginning.
  */
 function vio_audio_stop(VioSound $sound): void {}
 
 /**
- * Pause a sound without rewinding.
+ * Pause a sound; vio_audio_resume() continues from the same position.
  */
 function vio_audio_pause(VioSound $sound): void {}
 
@@ -2342,7 +2397,8 @@ function vio_audio_pause(VioSound $sound): void {}
 function vio_audio_resume(VioSound $sound): void {}
 
 /**
- * Set the volume of a sound (0.0 = silent, 1.0 = full).
+ * Set the volume of a sound (0.0 = silent, 1.0 = full; values above 1.0 amplify, nothing is clamped).
+ * No effect on a sound that is not loaded.
  */
 function vio_audio_volume(VioSound $sound, float $volume): void {}
 
@@ -2352,7 +2408,8 @@ function vio_audio_volume(VioSound $sound, float $volume): void {}
 function vio_audio_playing(VioSound $sound): bool {}
 
 /**
- * Set the 3D position of a sound source.
+ * Set the 3D position of a sound source in world units (see vio_audio_listener() for the listener and
+ * vio_audio_spatial() to make a sound 2D).
  */
 function vio_audio_position(VioSound $sound, float $x, float $y, float $z): void {}
 
@@ -2608,8 +2665,9 @@ function vio_font_load_async(VioContext $context, string $path, float $size = 24
 function vio_font_load_poll(mixed $handle): VioFont|null|false {}
 
 /**
- * Get the dimensions of a texture.
- * @return array{0: int, 1: int}
+ * Get the dimensions of a texture in pixels.
+ *
+ * @return array{0: int, 1: int} [width, height]
  */
 function vio_texture_size(VioTexture $texture): array {}
 
@@ -2624,7 +2682,12 @@ function vio_texture_update(VioContext $context, VioTexture $texture, string $da
 /* ── 3D: Render targets, cubemaps, instancing, viewport ──────────── */
 
 /**
- * Set the GL viewport rectangle.
+ * Set the viewport rectangle in pixels of the current target (vio_viewports() sets several).
+ *
+ * @param int $x Left edge.
+ * @param int $y Top edge, same convention as the framebuffer.
+ * @param int $width Width.
+ * @param int $height Height.
  */
 function vio_viewport(VioContext $context, int $x, int $y, int $width, int $height): void {}
 
@@ -2642,7 +2705,9 @@ function vio_viewport(VioContext $context, int $x, int $y, int $width, int $heig
 function vio_viewports(VioContext $context, array $viewports): bool {}
 
 /**
- * Flush/finalize 3D draw calls (parallel to vio_draw_2d for 2D).
+ * Flush point between 3D and 2D drawing (parallel to vio_draw_2d() for 2D): resets the backend's bound
+ * draw state so 2D batches or a render target switch start clean. Must be called between vio_begin()
+ * and vio_end().
  */
 function vio_draw_3d(VioContext $context): void {}
 
@@ -2651,7 +2716,7 @@ function vio_draw_3d(VioContext $context): void {}
  *
  * @param array|string $matrices Flat array of 4x4 model matrices (16 floats per instance),
  *                               or packed binary string (pack('f*', ...)) for zero-copy fast path
- * @param int $instanceCount Number of instances to draw
+ * @param int $instanceCount Number of instances to draw; the matrices must hold at least that many
  */
 function vio_draw_instanced(VioContext $context, VioMesh $mesh, array|string $matrices, int $instanceCount): void {}
 
