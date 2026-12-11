@@ -2713,8 +2713,7 @@ function vio_audio_load(string $path): VioSound|false {}
  * 'pan' and 'pitch' are applied as given, without validation (use the live setters for checked values).
  *
  * @param array|null $options ['volume' => float, 'loop' => bool, 'pan' => float, 'pitch' => float, + spatial options];
- *                            keys left out keep the sound's current value. Leave the argument out rather than
- *                            passing null: null throws a TypeError.
+ *                            keys left out keep the sound's current value; null is the same as leaving it out.
  */
 function vio_audio_play(VioSound $sound, ?array $options = null): void {}
 

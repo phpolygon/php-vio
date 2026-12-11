@@ -1536,6 +1536,14 @@ static int vulkan_enumerate_adapters(vio_adapter_info *out, int max)
     app.pApplicationName = "vio_adapters";
     app.apiVersion = loader >= VK_API_VERSION_1_1 ? VK_API_VERSION_1_1 : VK_API_VERSION_1_0;
     ci.pApplicationInfo = &app;
+#ifdef __APPLE__
+    /* MoltenVK devices are only listed when the portability enumeration is on,
+     * exactly as in vulkan_create_instance. */
+    const char *portability = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+    ci.enabledExtensionCount   = 1;
+    ci.ppEnabledExtensionNames = &portability;
+    ci.flags                   = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+#endif
     if (vkCreateInstance(&ci, NULL, &inst) != VK_SUCCESS) return 0;
     uint32_t count = 0;
     vkEnumeratePhysicalDevices(inst, &count, NULL);

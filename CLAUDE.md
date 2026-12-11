@@ -1149,7 +1149,7 @@ vio_feature_info($ctx, VIO_FEATURE_GEOMETRY);  // ['supported' => true, 'emulate
 
 ### 3D Rendering
 ```php
-$mesh = vio_mesh($ctx, ["vertices" => [...], "layout" => [VIO_FLOAT3], "topology" => VIO_TRIANGLES]);
+$mesh = vio_mesh($ctx, ["vertices" => [...], "layout" => [VIO_FLOAT3]]);   // optional: "indices", "index_type", "adjacency"
 $shader = vio_shader($ctx, ["vertex" => $glsl_vs, "fragment" => $glsl_fs]);
 $pipeline = vio_pipeline($ctx, ["shader" => $shader]);   // topology, cull, depth_test, depth_func,
                                                           // blend, depth_bias, hdr_output

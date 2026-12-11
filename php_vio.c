@@ -9715,7 +9715,7 @@ ZEND_FUNCTION(vio_audio_play)
     ZEND_PARSE_PARAMETERS_START(1, 2)
         Z_PARAM_OBJECT_OF_CLASS(snd_zval, vio_sound_ce)
         Z_PARAM_OPTIONAL
-        Z_PARAM_ARRAY_HT(options_ht)
+        Z_PARAM_ARRAY_HT_OR_NULL(options_ht)
     ZEND_PARSE_PARAMETERS_END();
 
     vio_sound_object *snd = Z_VIO_SOUND_P(snd_zval);
