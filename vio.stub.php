@@ -1158,28 +1158,81 @@ function vio_draw(VioContext $context, VioMesh $mesh): void {}
 /**
  * Draw a filled or outlined rectangle.
  *
- * @param array|null $options ['fill' => int, 'color' => int, 'outline' => bool, 'z' => float]
+ * Must be called between vio_begin() and vio_end() (otherwise a warning is raised and nothing is drawn).
+ * The current 2D transform (vio_push_transform) is applied. Draws are queued in the 2D batch and sorted
+ * by 'z'; the batch is flushed by vio_draw_2d() or at vio_end().
+ *
+ * @param VioContext $context Rendering context.
+ * @param float $x Left edge.
+ * @param float $y Top edge.
+ * @param float $width Width.
+ * @param float $height Height.
+ * @param array|null $options Supported keys:
+ *   - 'color' => int         ARGB as 0xAARRGGBB (0xFFFF0000 = opaque red). Default 0xFFFFFFFF (white).
+ *   - 'fill' => int          Alias of 'color'; if both are given 'color' wins.
+ *   - 'outline' => bool      Draw only the border instead of a filled area. Default false.
+ *   - 'line_width' => float  Border thickness in pixels, drawn inside the rectangle. Only with 'outline'. Default 1.0.
+ *   - 'z' => float           Sort key; higher values are drawn on top. Default 0.0.
+ * @return void
  */
 function vio_rect(VioContext $context, float $x, float $y, float $width, float $height, ?array $options = null): void {}
 
 /**
  * Draw a filled or outlined circle.
  *
- * @param array|null $options ['fill' => int, 'color' => int, 'outline' => bool, 'segments' => int, 'z' => float]
+ * Must be called between vio_begin() and vio_end(). The circle is approximated by a polygon.
+ *
+ * @param VioContext $context Rendering context.
+ * @param float $cx Center X.
+ * @param float $cy Center Y.
+ * @param float $radius Radius in pixels.
+ * @param array|null $options Supported keys:
+ *   - 'color' => int         ARGB as 0xAARRGGBB. Default 0xFFFFFFFF (white).
+ *   - 'fill' => int          Alias of 'color'; if both are given 'color' wins.
+ *   - 'outline' => bool      Draw a ring instead of a filled disc. Default false.
+ *   - 'line_width' => float  Ring thickness, centered on the radius. Only with 'outline'. Default 2.0.
+ *   - 'segments' => int      Polygon edge count, clamped to 3..128. Default is the built-in circle resolution.
+ *   - 'z' => float           Sort key; higher values are drawn on top. Default 0.0.
+ * @return void
  */
 function vio_circle(VioContext $context, float $cx, float $cy, float $radius, ?array $options = null): void {}
 
 /**
  * Draw a line between two points.
  *
- * @param array|null $options ['color' => int, 'z' => float]
+ * Must be called between vio_begin() and vio_end(). The line is drawn as a quad, so any thickness works
+ * on every backend. A zero-length line draws nothing.
+ *
+ * @param VioContext $context Rendering context.
+ * @param float $x1 Start X.
+ * @param float $y1 Start Y.
+ * @param float $x2 End X.
+ * @param float $y2 End Y.
+ * @param array|null $options Supported keys:
+ *   - 'color' => int   ARGB as 0xAARRGGBB. Default 0xFFFFFFFF (white).
+ *   - 'width' => float Thickness in pixels. Default 1.0.
+ *   - 'z' => float     Sort key; higher values are drawn on top. Default 0.0.
+ * @return void
  */
 function vio_line(VioContext $context, float $x1, float $y1, float $x2, float $y2, ?array $options = null): void {}
 
 /**
  * Draw a textured sprite.
  *
- * @param array|null $options ['x' => float, 'y' => float, 'width' => float, 'height' => float, 'scale_x' => float, 'scale_y' => float, 'color' => int, 'z' => float]
+ * Must be called between vio_begin() and vio_end(). The texture is kept alive until the batch is flushed.
+ * Without options the whole texture is drawn at (0, 0) in its native size.
+ *
+ * @param VioContext $context Rendering context.
+ * @param VioTexture $texture Texture to draw.
+ * @param array|null $options Supported keys:
+ *   - 'x' => float, 'y' => float        Top-left position. Default 0.
+ *   - 'width' => float, 'height' => float  Size before scaling. Default the full texture size, also when a source region is set.
+ *   - 'scale_x' => float, 'scale_y' => float  Multiplied with width/height. Default 1.0.
+ *   - 'color' => int                    ARGB tint multiplied with the texture, 0xAARRGGBB. Default 0xFFFFFFFF (no tint).
+ *   - 'src_x' => float, 'src_y' => float, 'src_w' => float, 'src_h' => float
+ *                                       Source region in texels (atlas / sprite-sheet cell). Default the whole texture.
+ *   - 'z' => float                      Sort key; higher values are drawn on top. Default 0.0.
+ * @return void
  */
 function vio_sprite(VioContext $context, VioTexture $texture, ?array $options = null): void {}
 
@@ -1241,7 +1294,21 @@ function vio_text(VioContext $context, VioFont $font, string $text, float $x, fl
 /**
  * Draw a filled or outlined rounded rectangle.
  *
- * @param array|null $options ['fill' => int, 'color' => int, 'outline' => bool, 'z' => float]
+ * Must be called between vio_begin() and vio_end().
+ *
+ * @param VioContext $context Rendering context.
+ * @param float $x Left edge.
+ * @param float $y Top edge.
+ * @param float $width Width.
+ * @param float $height Height.
+ * @param float $radius Corner radius in pixels, clamped to 0..min(width, height) / 2.
+ * @param array|null $options Supported keys:
+ *   - 'color' => int         ARGB as 0xAARRGGBB. Default 0xFFFFFFFF (white).
+ *   - 'fill' => int          Alias of 'color'; if both are given 'color' wins.
+ *   - 'outline' => bool      Draw only the border. Default false.
+ *   - 'line_width' => float  Border thickness, centered on the edge. Only with 'outline'. Default 2.0.
+ *   - 'z' => float           Sort key; higher values are drawn on top. Default 0.0.
+ * @return void
  */
 function vio_rounded_rect(VioContext $context, float $x, float $y, float $width, float $height, float $radius, ?array $options = null): void {}
 
