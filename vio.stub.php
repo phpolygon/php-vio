@@ -54,6 +54,10 @@
  * @return VioContext|false The context, or false with a warning when the backend is unknown or unavailable, a bad
  * 'prefer' / 'require' / 'adapter' value is given, no backend ('auto': none) provides the required features or
  * opens a device, or the device or window cannot be created. 'auto' falls back to the next candidate before failing.
+ *
+ * Only one D3D11, D3D12, Vulkan or Metal context can be alive at a time: while one is, another
+ * vio_create() for that backend returns false with a warning. Call vio_destroy() first, or use
+ * vio_window() for a further window.
  */
 function vio_create(string $backend = "auto", array $options = []): VioContext|false {}
 

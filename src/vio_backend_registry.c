@@ -281,3 +281,31 @@ const char *vio_get_backend_name(int index)
     if (index < 0 || index >= backend_count) return NULL;
     return backends[index]->name;
 }
+
+/* ── One live context per backend ─────────────────────────────────── */
+
+static struct { const vio_backend *backend; const void *owner; } claims[VIO_MAX_BACKENDS];
+
+int vio_backend_busy(const vio_backend *backend)
+{
+    for (int i = 0; i < VIO_MAX_BACKENDS; i++) {
+        if (claims[i].owner && claims[i].backend == backend) return 1;
+    }
+    return 0;
+}
+
+void vio_backend_claim(const vio_backend *backend, const void *owner)
+{
+    if (backend->concurrent_contexts) return;
+    for (int i = 0; i < VIO_MAX_BACKENDS; i++) {
+        if (!claims[i].owner) { claims[i].backend = backend; claims[i].owner = owner; return; }
+    }
+}
+
+void vio_backend_release(const void *owner)
+{
+    for (int i = 0; i < VIO_MAX_BACKENDS; i++) {
+        if (claims[i].owner == owner) { claims[i].owner = NULL; claims[i].backend = NULL; }
+    }
+}
+

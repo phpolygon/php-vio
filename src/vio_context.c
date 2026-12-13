@@ -213,6 +213,7 @@ static void vio_context_free_object(zend_object *obj)
         }
         ctx->initialized = 0;
     }
+    vio_backend_release(ctx);
 
     /* Per-ctx PHP-heap buffers (2D vertex/item arrays, input callbacks)
      * are allocated unconditionally in vio_create and must be freed on

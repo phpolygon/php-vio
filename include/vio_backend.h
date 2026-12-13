@@ -640,7 +640,17 @@ typedef struct _vio_backend {
      * destroy_buffer must cope with a buffer the open frame or a frame in
      * flight still reads, and with one that outlived its context. */
     int   release_mesh_buffers;
+    /* 1 = a second context may be alive (null; OpenGL, where each one has its
+     * own GL context, test 065). D3D11, D3D12, Vulkan and Metal hold one device
+     * per process: a second context would initialise over the first. */
+    int   concurrent_contexts;
 } vio_backend;
+
+/* The one live context of a backend: claim it for `owner`, release what `owner`
+ * holds (safe to repeat), and ask whether it is taken. */
+int  vio_backend_busy(const vio_backend *backend);
+void vio_backend_claim(const vio_backend *backend, const void *owner);
+void vio_backend_release(const void *owner);
 
 #define VIO_MAX_FRAGMENT_STORAGE 4
 /*

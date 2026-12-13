@@ -702,6 +702,14 @@ pick_backend:
         RETURN_FALSE;
     }
 
+    /* Checked before anything is touched: 'auto' does not fall back to another
+     * backend here, a second context is a mistake of the caller. */
+    if (vio_backend_busy(backend)) {
+        php_error_docref(NULL, E_WARNING, "A context on backend \"%s\" is still alive: only one per backend. "
+            "Call vio_destroy() first, or vio_window() for another window", backend->name);
+        RETURN_FALSE;
+    }
+
     int vio_quiet = 0;
     int vio_saved_er = (int)EG(error_reporting);
     if (auto_pick && tried_n < 8) {
@@ -718,6 +726,8 @@ pick_backend:
     vio_context_object *ctx = Z_VIO_CONTEXT_P(&obj);
 
     ctx->backend = backend;
+    /* Released by vio_destroy() or the free handler, which also covers every failure below. */
+    vio_backend_claim(backend, ctx);
 
     /* Parse options */
     ctx->config.width  = 800;
@@ -1071,6 +1081,7 @@ ZEND_FUNCTION(vio_destroy)
         vio_ios_shutdown_context();
 #endif
         ctx->initialized = 0;
+        vio_backend_release(ctx);
     }
 }
 

@@ -158,14 +158,6 @@ function run_backend(string $name, bool $hw = false): string {
         vio_draw_instanced_buffer($c, $q, $buf, 4);
         vio_end($c);
     };
-    /* Not on D3D12: a second context opened next to one that has presented frames hangs in its
-     * first vio_begin, with or without instance buffers (separate issue). */
-    if ($name !== 'd3d12') {
-        $other = vio_create($name, $opts);
-        $drawOther($other);
-        if (!str_contains(implode('|', $warned), 'another context')) $fail[] = 'foreign context drew the buffer';
-        vio_destroy($other);
-    }
     unset($quad, $pipe);
     vio_destroy($ctx);
     $warned = [];

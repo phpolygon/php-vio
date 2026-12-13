@@ -253,6 +253,7 @@ jobs:
             tests/render3d/322_submit_packed_lifetime_stress.phpt \
             tests/render3d/323_instance_buffer_all_backends.phpt \
             tests/render3d/324_cbuffer_slice_reuse_all_backends.phpt \
+            tests/render3d/325_one_context_per_backend_all_backends.phpt \
             tests/render3d/199_acceleration_structure_update_all_backends.phpt \
             tests/render3d/200_rt_pipeline_groups_records_all_backends.phpt \
             tests/render3d/201_rt_pipeline_textures_all_backends.phpt \
@@ -514,6 +515,7 @@ jobs:
             tests/render3d/322_submit_packed_lifetime_stress.phpt \
             tests/render3d/323_instance_buffer_all_backends.phpt \
             tests/render3d/324_cbuffer_slice_reuse_all_backends.phpt \
+            tests/render3d/325_one_context_per_backend_all_backends.phpt \
             tests/render3d/199_acceleration_structure_update_all_backends.phpt \
             tests/render3d/200_rt_pipeline_groups_records_all_backends.phpt \
             tests/render3d/201_rt_pipeline_textures_all_backends.phpt \
@@ -1027,6 +1029,7 @@ jobs:
             tests/render3d/322_submit_packed_lifetime_stress.phpt `
             tests/render3d/323_instance_buffer_all_backends.phpt `
             tests/render3d/324_cbuffer_slice_reuse_all_backends.phpt `
+            tests/render3d/325_one_context_per_backend_all_backends.phpt `
             tests/render3d/308_mesh_raw_strings_all_backends.phpt `
             tests/render3d/309_texture_srgb_all_backends.phpt `
             tests/render3d/122_shading_rate_d3d12.phpt `
