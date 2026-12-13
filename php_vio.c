@@ -3526,19 +3526,17 @@ static inline double vio_prof_to_ns(int64_t ticks)
 
 #ifdef HAVE_D3D12
 /* Point root CBV `stage` (0 = vertex block, 1 = fragment block) at this draw's
- * constant block. Every draw needs its own slice only when the bytes changed:
- * when the block equals what this shader pushed last (same allocator epoch, so
- * that slice still holds it) the root CBV is re-pointed at the old slice -
- * no ring space, no copy into write-combined memory. The SetGraphicsRoot call
- * itself always runs (a 2D flush or compute pass between draws may have dropped
- * the root arguments). The bytes of every slice are identical to the former
- * per-draw copy. */
+ * constant block. A draw needs its own slice only when the block changed: an
+ * unchanged one (not stale, same allocator epoch, so the slice still holds it)
+ * re-points the root CBV at the old slice - no ring space, no copy into
+ * write-combined memory. The writers flag the change, so nothing is compared
+ * or copied aside here. The SetGraphicsRoot call itself always runs (a 2D
+ * flush or compute pass between draws may have dropped the root arguments). */
 static void vio_d3d12_push_stage_cbuffer(vio_shader_object *sh, int stage, const unsigned char *data, int size)
 {
     if (size <= 0 || !data || !vio_d3d12.cbuffer_heap_mapped) return;
     vio_cb_slice_cache *cache = &sh->cb_slice[stage];
-    if (cache->bytes && cache->size == size && cache->epoch == vio_d3d12_cbuffer_epoch
-        && memcmp(cache->bytes, data, (size_t)size) == 0) {
+    if (!cache->stale && cache->epoch == vio_d3d12_cbuffer_epoch) {
         ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(vio_d3d12.cmd_list, (UINT)stage, (D3D12_GPU_VIRTUAL_ADDRESS)cache->gpu);
         return;
     }
@@ -3551,14 +3549,9 @@ static void vio_d3d12_push_stage_cbuffer(vio_shader_object *sh, int stage, const
     D3D12_GPU_VIRTUAL_ADDRESS gpu = vio_d3d12.cbuffer_heap_gpu + offset;
     ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(vio_d3d12.cmd_list, (UINT)stage, gpu);
     vio_d3d12.cbuffer_heap_offset = offset + aligned;
-    if (cache->size != size || !cache->bytes) {
-        if (cache->bytes) efree(cache->bytes);
-        cache->bytes = emalloc((size_t)size);
-        cache->size = size;
-    }
-    memcpy(cache->bytes, data, (size_t)size);
     cache->gpu = (uint64_t)gpu;
     cache->epoch = vio_d3d12_cbuffer_epoch;
+    cache->stale = 0;
 }
 #endif
 
@@ -3679,14 +3672,18 @@ static void vio_gl_block_from_bytes(vio_context_object *ctx, const vio_uniform_e
 
 /* One stage: the block at `binding` reads the buffer bound there. */
 static void vio_apply_ubo_stage(vio_context_object *ctx, int binding, const vio_uniform_entry *ents, int n,
-                                unsigned char *cb, int cb_size, int *dirty)
+                                unsigned char *cb, int cb_size, int *dirty, int *stale)
 {
     if (binding < 0 || binding >= VIO_MAX_UBO_BINDINGS || !ctx->bound_ubo[binding]) return;
     vio_buffer_object *buf = vio_buffer_from_obj(ctx->bound_ubo[binding]);
     if (!buf->shadow) return;
     if (cb) {
         size_t len = buf->size < (size_t)cb_size ? buf->size : (size_t)cb_size;
-        if (len && memcmp(cb, buf->shadow, len) != 0) { memcpy(cb, buf->shadow, len); *dirty = 1; }
+        if (len && memcmp(cb, buf->shadow, len) != 0) {
+            memcpy(cb, buf->shadow, len);
+            *dirty = 1;
+            if (stale) *stale = 1;
+        }
     } else if (ctx->backend->set_uniform) {
         vio_gl_block_from_bytes(ctx, ents, n, buf->shadow, buf->size);
     }
@@ -3702,14 +3699,14 @@ static void vio_apply_bound_ubos(vio_context_object *ctx)
     if (!sh) return;
     int gl = sh->backend_shader == NULL;
     vio_apply_ubo_stage(ctx, sh->block_binding, sh->uniforms, sh->uniform_count,
-                        gl ? NULL : sh->cbuffer_data, sh->cbuffer_total_size, &sh->cbuffer_dirty);
+                        gl ? NULL : sh->cbuffer_data, sh->cbuffer_total_size, &sh->cbuffer_dirty, &sh->cb_slice[0].stale);
     if (!(gl && sh->frag_block_binding == sh->block_binding))   /* GL: one program, same names */
         vio_apply_ubo_stage(ctx, sh->frag_block_binding, sh->frag_uniforms, sh->frag_uniform_count,
-                            gl ? NULL : sh->frag_cbuffer_data, sh->frag_cbuffer_total_size, &sh->frag_cbuffer_dirty);
+                            gl ? NULL : sh->frag_cbuffer_data, sh->frag_cbuffer_total_size, &sh->frag_cbuffer_dirty, &sh->cb_slice[1].stale);
     if (!gl) {
         for (int i = 0; i < VIO_EXTRA_STAGE_COUNT; i++) {
             vio_shader_stage_cb *cb = sh->stage_cb[i];
-            if (cb) vio_apply_ubo_stage(ctx, cb->block_binding, cb->uniforms, cb->uniform_count, cb->data, cb->total_size, &cb->dirty);
+            if (cb) vio_apply_ubo_stage(ctx, cb->block_binding, cb->uniforms, cb->uniform_count, cb->data, cb->total_size, &cb->dirty, NULL);
         }
     }
 }
@@ -6971,9 +6968,14 @@ static zend_long vio_uniform_lookup(vio_shader_object *sh, const char *name)
 /* Marshal a PHP value into the typed form every uniform write works from. The
  * values that the cbuffer and the OpenGL paths accept are the same, so this is
  * done once per value (vio_set_uniform) or once per set (vio_uniform_set). */
-static void vio_uvalue_from_zval(vio_uvalue *uv, zval *value_zval)
+static zend_always_inline void vio_uvalue_from_zval(vio_uvalue *uv, zval *value_zval)
 {
-    memset(uv, 0, sizeof(*uv));
+    /* The header only: vals[] is read up to what the kind and count say (this runs
+     * once per vio_set_uniform). */
+    uv->kind = VIO_UV_NONE;
+    uv->ival = 0;
+    uv->count = 0;
+    uv->nested = 0;
     if (Z_TYPE_P(value_zval) == IS_LONG) {
         uv->kind = VIO_UV_INT;
         uv->ival = (int)Z_LVAL_P(value_zval);
@@ -7042,7 +7044,7 @@ static void vio_apply_uvalue_gl(vio_context_object *ctx, const char *name, const
 
 /* Where `name` lives in `sh`: the O(1) lookup of vio_uniform_lookup plus, for an int
  * value, the sampler of that name (its int is a texture unit, see below). */
-static void vio_uresolve(vio_shader_object *sh, const char *name, int want_sampler, vio_uresolved *r)
+static zend_always_inline void vio_uresolve(vio_shader_object *sh, const char *name, int want_sampler, vio_uresolved *r)
 {
     r->found = 0;
     r->stage = VIO_STAGE_VERTEX;
@@ -7071,7 +7073,7 @@ static void vio_uresolve(vio_shader_object *sh, const char *name, int want_sampl
  * is written, which leaves the buffer clean (and the D3D11/Vulkan upload away)
  * for a value that is already there (vio_submit_packed). The bytes are the
  * same either way. */
-static void vio_apply_uvalue_cb(vio_shader_object *sh, const vio_uvalue *uv, const vio_uresolved *r, int force)
+static zend_always_inline void vio_apply_uvalue_cb(vio_shader_object *sh, const vio_uvalue *uv, const vio_uresolved *r, int force)
 {
     /* Check if this is a sampler uniform (int value = GL texture unit).
      * Build GL-slot -> HLSL-binding remap for vio_bind_texture. */
@@ -7104,38 +7106,47 @@ static void vio_apply_uvalue_cb(vio_shader_object *sh, const vio_uvalue *uv, con
     if (!(base && offset >= 0 && offset + max_size <= cap)) return;
     unsigned char *dst = base + offset;
 
-    unsigned char bytes[64];
+    /* The bytes to write: straight from the marshalled value, no scratch copy. */
+    const void *src = NULL;
+    float padded[12];
     int n = 0;
     if (uv->kind == VIO_UV_INT) {
-        int v = uv->ival;
-        if (max_size >= (int)sizeof(int)) { memcpy(bytes, &v, sizeof(int)); n = (int)sizeof(int); }
+        if (max_size >= (int)sizeof(int)) { src = &uv->ival; n = (int)sizeof(int); }
     } else if (uv->kind == VIO_UV_FLOAT) {
-        if (max_size >= (int)sizeof(float)) { memcpy(bytes, &uv->vals[0], sizeof(float)); n = (int)sizeof(float); }
+        if (max_size >= (int)sizeof(float)) { src = uv->vals; n = (int)sizeof(float); }
     } else if (uv->kind == VIO_UV_ARRAY) {
         /* mat3 special case: HLSL cbuffer pads each row to 16 bytes.
          * 9 floats (36 bytes) must become 12 floats (48 bytes) with
          * 4-byte padding after every 3 floats. */
         if (uv->count == 9 && max_size >= 48) {
-            float padded[12];
             padded[0]  = uv->vals[0]; padded[1]  = uv->vals[1]; padded[2]  = uv->vals[2]; padded[3]  = 0.0f;
             padded[4]  = uv->vals[3]; padded[5]  = uv->vals[4]; padded[6]  = uv->vals[5]; padded[7]  = 0.0f;
             padded[8]  = uv->vals[6]; padded[9]  = uv->vals[7]; padded[10] = uv->vals[8]; padded[11] = 0.0f;
-            memcpy(bytes, padded, 48);
+            src = padded;
             n = 48;
         } else {
+            src = uv->vals;
             n = uv->count * (int)sizeof(float);
             if (n > max_size) n = max_size;
-            memcpy(bytes, uv->vals, (size_t)n);
         }
     }
 
-    if (!force && (n <= 0 || memcmp(dst, bytes, (size_t)n) == 0)) return;
-    if (n > 0) memcpy(dst, bytes, (size_t)n);
+    /* vec4 and mat4 with a constant length, so the compiler emits them inline. */
+    int differs;
+    switch (n) {
+    case 0:  differs = 0; break;
+    case 16: differs = memcmp(dst, src, 16) != 0; if (differs) memcpy(dst, src, 16); break;
+    case 64: differs = memcmp(dst, src, 64) != 0; if (differs) memcpy(dst, src, 64); break;
+    default: differs = memcmp(dst, src, (size_t)n) != 0; if (differs) memcpy(dst, src, (size_t)n); break;
+    }
+    if (!force && !differs) return;
 
     if (stage == VIO_STAGE_VERTEX) {
         sh->cbuffer_dirty = 1;
+        sh->cb_slice[0].stale |= differs;
     } else if (stage == VIO_STAGE_FRAGMENT) {
         sh->frag_cbuffer_dirty = 1;
+        sh->cb_slice[1].stale |= differs;
     } else {
         sh->stage_cb[VIO_EXTRA_STAGE_INDEX(stage)]->dirty = 1;
     }
