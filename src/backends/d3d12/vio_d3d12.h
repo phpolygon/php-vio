@@ -819,6 +819,10 @@ typedef struct _vio_d3d12_state {
 } vio_d3d12_state;
 
 extern vio_d3d12_state vio_d3d12;
+/* Bumped whenever the constant ring allocator restarts or changes heap (begin_frame, heap
+ * regrow, a bundle recording starting / stopping): a root-CBV slice cached under an older
+ * value no longer holds what it held (php_vio.c, per-shader cache). */
+extern uint64_t vio_d3d12_cbuffer_epoch;
 
 /* Registration */
 void vio_backend_d3d12_register(void);

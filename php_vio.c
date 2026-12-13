@@ -28,6 +28,7 @@ ZEND_TSRMLS_CACHE_DEFINE()
 #include "src/vio_compute_pipeline.h"
 #include "src/vio_acceleration_structure.h"
 #include "src/vio_bundle.h"
+#include "src/vio_instance_buffer.h"
 #include "src/vio_uniform_set.h"
 #include "src/vio_rt_pipeline.h"
 #include "src/vio_work_graph.h"
@@ -3460,6 +3461,96 @@ static void vio_pending_textures_clear(vio_context_object *ctx);
  * run for vio_draw, vio_draw_instanced and vio_draw_instanced_from_buffer;
  * the latter used to skip the root-CBV bind, so a vertex shader with any
  * uniform read an unset root descriptor (device removed). */
+/* ── Submit-path profiling (debug build only: -DVIO_PROFILE_SUBMIT) ──────────
+ * QueryPerformanceCounter sections around the pieces of the draw path, summed
+ * per category and exposed as vio_profile_submit() (returns and resets them).
+ * The timers cost ~25 ns each, so the absolute numbers are inflated against an
+ * un-instrumented build; use them for the RELATIVE split. Not compiled by default. */
+#ifdef VIO_PROFILE_SUBMIT
+enum {
+    VIO_PROF_DI_TOTAL, VIO_PROF_DI_TEX, VIO_PROF_DI_LAYOUT, VIO_PROF_DI_RESOLVE, VIO_PROF_DI_COPY,
+    VIO_PROF_DI_CB, VIO_PROF_DI_IA, VIO_PROF_DI_SRV, VIO_PROF_DI_DRAW,
+    VIO_PROF_D_TOTAL, VIO_PROF_D_TEX, VIO_PROF_D_LAYOUT, VIO_PROF_D_CB, VIO_PROF_D_DRAW,
+    VIO_PROF_UNIFORM, VIO_PROF_BIND_PIPE, VIO_PROF_BIND_TEX,
+    VIO_PROF_COUNT
+};
+static const char *const vio_prof_names[VIO_PROF_COUNT] = {
+    "draw_instanced.total", "draw_instanced.flush_textures", "draw_instanced.mesh_layout", "draw_instanced.resolve",
+    "draw_instanced.instance_copy", "draw_instanced.cbuffer_slices", "draw_instanced.ia_binds",
+    "draw_instanced.srv_flush", "draw_instanced.draw_call",
+    "draw.total", "draw.flush_textures", "draw.mesh_layout", "draw.cbuffer_push", "draw.backend_draw",
+    "set_uniform.apply", "bind_pipeline", "bind_texture",
+};
+static double vio_prof_ns[VIO_PROF_COUNT];
+static uint64_t vio_prof_calls[VIO_PROF_COUNT];
+static uint64_t vio_prof_bytes_copied;
+static inline int64_t vio_prof_now(void)
+{
+#ifdef _WIN32
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return (int64_t)c.QuadPart;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+#endif
+}
+static inline double vio_prof_to_ns(int64_t ticks)
+{
+#ifdef _WIN32
+    static double scale = 0.0;
+    if (scale == 0.0) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); scale = 1e9 / (double)f.QuadPart; }
+    return (double)ticks * scale;
+#else
+    return (double)ticks;
+#endif
+}
+#define VIO_PROF_BEGIN(var) int64_t var = vio_prof_now()
+#define VIO_PROF_END(var, cat) do { vio_prof_ns[cat] += vio_prof_to_ns(vio_prof_now() - (var)); vio_prof_calls[cat]++; } while (0)
+#else
+#define VIO_PROF_BEGIN(var) ((void)0)
+#define VIO_PROF_END(var, cat) ((void)0)
+#endif
+
+#ifdef HAVE_D3D12
+/* Point root CBV `stage` (0 = vertex block, 1 = fragment block) at this draw's
+ * constant block. Every draw needs its own slice only when the bytes changed:
+ * when the block equals what this shader pushed last (same allocator epoch, so
+ * that slice still holds it) the root CBV is re-pointed at the old slice -
+ * no ring space, no copy into write-combined memory. The SetGraphicsRoot call
+ * itself always runs (a 2D flush or compute pass between draws may have dropped
+ * the root arguments). The bytes of every slice are identical to the former
+ * per-draw copy. */
+static void vio_d3d12_push_stage_cbuffer(vio_shader_object *sh, int stage, const unsigned char *data, int size)
+{
+    if (size <= 0 || !data || !vio_d3d12.cbuffer_heap_mapped) return;
+    vio_cb_slice_cache *cache = &sh->cb_slice[stage];
+    if (cache->bytes && cache->size == size && cache->epoch == vio_d3d12_cbuffer_epoch
+        && memcmp(cache->bytes, data, (size_t)size) == 0) {
+        ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(vio_d3d12.cmd_list, (UINT)stage, (D3D12_GPU_VIRTUAL_ADDRESS)cache->gpu);
+        return;
+    }
+    UINT aligned = ((UINT)size + 255u) & ~255u;
+    UINT offset = vio_d3d12.cbuffer_heap_offset;
+    /* Bound against THIS frame's slice, not the heap: spilling past it would
+     * overwrite the root CBVs of the other frame in flight. */
+    if (offset + aligned > vio_d3d12.cbuffer_frame_end) return;
+    memcpy(vio_d3d12.cbuffer_heap_mapped + offset, data, (size_t)size);
+    D3D12_GPU_VIRTUAL_ADDRESS gpu = vio_d3d12.cbuffer_heap_gpu + offset;
+    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(vio_d3d12.cmd_list, (UINT)stage, gpu);
+    vio_d3d12.cbuffer_heap_offset = offset + aligned;
+    if (cache->size != size || !cache->bytes) {
+        if (cache->bytes) efree(cache->bytes);
+        cache->bytes = emalloc((size_t)size);
+        cache->size = size;
+    }
+    memcpy(cache->bytes, data, (size_t)size);
+    cache->gpu = (uint64_t)gpu;
+    cache->epoch = vio_d3d12_cbuffer_epoch;
+}
+#endif
+
 /* Geometry / tessellation-control / tessellation-evaluation constant blocks:
  * upload the shadow copy when dirty, then let the backend bind it for the next
  * draw (bind_stage_constants slot - NULL on OpenGL, whose uniforms are
@@ -3530,30 +3621,8 @@ static void vio_push_shader_cbuffers(vio_context_object *ctx)
              * draw data isn't overwritten (D3D12 has no buffer renaming).
              * The bound is THIS frame's slice end, not the heap capacity: running
              * on would overwrite the constants of the frame still in flight. */
-            if (sh->cbuffer_total_size > 0 && vio_d3d12.cbuffer_heap_mapped) {
-                UINT aligned = (sh->cbuffer_total_size + 255) & ~255;
-                UINT offset = vio_d3d12.cbuffer_heap_offset;
-                if (offset + aligned <= vio_d3d12.cbuffer_frame_end) {
-                    memcpy(vio_d3d12.cbuffer_heap_mapped + offset,
-                           sh->cbuffer_data, sh->cbuffer_total_size);
-                    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(
-                        vio_d3d12.cmd_list, 0,
-                        vio_d3d12.cbuffer_heap_gpu + offset);
-                    vio_d3d12.cbuffer_heap_offset = offset + aligned;
-                }
-            }
-            if (sh->frag_cbuffer_total_size > 0 && vio_d3d12.cbuffer_heap_mapped) {
-                UINT aligned = (sh->frag_cbuffer_total_size + 255) & ~255;
-                UINT offset = vio_d3d12.cbuffer_heap_offset;
-                if (offset + aligned <= vio_d3d12.cbuffer_frame_end) {
-                    memcpy(vio_d3d12.cbuffer_heap_mapped + offset,
-                           sh->frag_cbuffer_data, sh->frag_cbuffer_total_size);
-                    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(
-                        vio_d3d12.cmd_list, 1,
-                        vio_d3d12.cbuffer_heap_gpu + offset);
-                    vio_d3d12.cbuffer_heap_offset = offset + aligned;
-                }
-            }
+            vio_d3d12_push_stage_cbuffer(sh, 0, sh->cbuffer_data, sh->cbuffer_total_size);
+            vio_d3d12_push_stage_cbuffer(sh, 1, sh->frag_cbuffer_data, sh->frag_cbuffer_total_size);
         }
 #endif
     }
@@ -3644,16 +3713,24 @@ static void vio_apply_mesh_layout(vio_context_object *ctx, vio_mesh_object *mesh
 
 static void vio_submit_one(vio_context_object *ctx, vio_mesh_object *mesh)
 {
+    VIO_PROF_BEGIN(prof_total);
     if (vio_bound_shader_is_mesh(ctx, "vio_draw")) return;
+    VIO_PROF_BEGIN(prof_a);
     vio_flush_pending_textures(ctx);
+    VIO_PROF_END(prof_a, VIO_PROF_D_TEX);
+    VIO_PROF_BEGIN(prof_b);
     vio_apply_mesh_layout(ctx, mesh);
+    VIO_PROF_END(prof_b, VIO_PROF_D_LAYOUT);
     if (ctx->backend->draw_mesh) {
         ctx->backend->draw_mesh(mesh);
     }
 
     /* Backend draw (D3D11/D3D12/Vulkan) */
     if (strcmp(ctx->backend->name, "opengl") != 0) {
+        VIO_PROF_BEGIN(prof_c);
         vio_push_shader_cbuffers(ctx);
+        VIO_PROF_END(prof_c, VIO_PROF_D_CB);
+        VIO_PROF_BEGIN(prof_d);
         if (mesh->index_count > 0 && mesh->backend_ib && ctx->backend->draw_indexed) {
             vio_draw_indexed_cmd cmd = {0};
             cmd.vertex_buffer = mesh->backend_vb;
@@ -3674,7 +3751,9 @@ static void vio_submit_one(vio_context_object *ctx, vio_mesh_object *mesh)
             cmd.vertex_stride = mesh->stride;
             ctx->backend->draw(&cmd);
         }
+        VIO_PROF_END(prof_d, VIO_PROF_D_DRAW);
     }
+    VIO_PROF_END(prof_total, VIO_PROF_D_TOTAL);
 }
 
 ZEND_FUNCTION(vio_draw)
@@ -7133,6 +7212,8 @@ static int vio_resolve_instance_data(zval *matrices_zval, zend_long instance_cou
                                      const float **out_data, size_t *out_size, float **out_allocated);
 static void vio_draw_instanced_core(vio_context_object *ctx, vio_mesh_object *mesh,
                                     const float *mat_data, size_t mat_size, zend_long instance_count);
+static void vio_draw_instanced_from_ib(vio_context_object *ctx, vio_mesh_object *mesh,
+                                       vio_instance_buffer_object *ibuf, zend_long first, zend_long count, const char *fn);
 
 /* A vio_submit_batch record with 'instance_count': one instanced draw, through the
  * same cores as vio_draw_instanced / vio_draw_instanced_from_buffer.
@@ -7144,8 +7225,8 @@ static void vio_draw_instanced_core(vio_context_object *ctx, vio_mesh_object *me
  * (Earlier versions ignored these keys and drew ONE instance.) */
 static void vio_submit_record_instanced(vio_context_object *ctx, vio_mesh_object *mesh, HashTable *r, zval *icz)
 {
-    zend_long count = zval_get_long(icz);
-    if (count <= 0) return;
+    zend_long count = icz ? zval_get_long(icz) : 0;
+    if (icz && count <= 0) return;
     zval *fz = zend_hash_str_find(r, "first_instance", sizeof("first_instance") - 1);
     zend_long first = fz ? zval_get_long(fz) : 0;
     if (first < 0 || count > INT_MAX || first > INT_MAX) {
@@ -7155,10 +7236,27 @@ static void vio_submit_record_instanced(vio_context_object *ctx, vio_mesh_object
     if (vio_bound_shader_is_mesh(ctx, "vio_submit_batch")) return;
 
     zval *iz = zend_hash_str_find(r, "instances", sizeof("instances") - 1);
+    if (iz && Z_TYPE_P(iz) == IS_OBJECT && instanceof_function(Z_OBJCE_P(iz), vio_instance_buffer_ce)) {
+        vio_instance_buffer_object *ibuf = Z_VIO_INSTANCE_BUFFER_P(iz);
+        if (!icz) count = (zend_long)(ibuf->size / VIO_INSTANCE_STRIDE) - first;
+        vio_draw_instanced_from_ib(ctx, mesh, ibuf, first, count, "vio_submit_batch");
+        return;
+    }
     if (iz) {
         const float *mat_data = NULL;
         size_t mat_size = 0;
         float *allocated = NULL;
+        if (Z_TYPE_P(iz) == IS_STRING || Z_TYPE_P(iz) == IS_ARRAY) {
+            zend_long total = Z_TYPE_P(iz) == IS_STRING ? (zend_long)(Z_STRLEN_P(iz) / 64)
+                            : (zend_long)(zend_hash_num_elements(Z_ARRVAL_P(iz)) / 16);
+            if (!icz) count = total - first;   /* all instances from 'first_instance' on */
+            if (first > total || count > total - first) {
+                zend_value_error("vio_submit_batch(): 'instances' holds " ZEND_LONG_FMT " instances, the record needs " ZEND_LONG_FMT " from %s" ZEND_LONG_FMT,
+                                 total, count < 0 ? 0 : count, "'first_instance' ", first);
+                return;
+            }
+            if (count <= 0) return;
+        }
         if (vio_resolve_instance_data(iz, first + count, &mat_data, &mat_size, &allocated) != 0) return;
         vio_draw_instanced_core(ctx, mesh, mat_data + (size_t)first * 16, (size_t)count * 64, count);
         if (allocated) efree(allocated);
@@ -7294,7 +7392,7 @@ ZEND_FUNCTION(vio_submit_batch)
             instanceof_function(Z_OBJCE_P(mz), vio_mesh_ce)) {
             vio_mesh_object *mesh = Z_VIO_MESH_P(mz);
             zval *icz = zend_hash_str_find(r, "instance_count", sizeof("instance_count") - 1);
-            if (icz) {
+            if (icz || zend_hash_str_exists(r, "instances", sizeof("instances") - 1)) {
                 vio_submit_record_instanced(ctx, mesh, r, icz);
             } else {
                 vio_submit_one(ctx, mesh);
@@ -15081,11 +15179,17 @@ static int vio_resolve_instance_data(zval *matrices_zval, zend_long instance_cou
  * vio_draw_instanced so the single call, vio_submit_batch and vio_submit_packed issue
  * the same commands on every backend. Caller guarantees ctx is initialized + in_frame,
  * a non-mesh pipeline, instance_count > 0 and mat_size == instance_count * 64. */
-static void vio_draw_instanced_core(vio_context_object *ctx, vio_mesh_object *mesh,
-                                    const float *mat_data, size_t mat_size, zend_long instance_count)
+static void vio_draw_instanced_core_ex(vio_context_object *ctx, vio_mesh_object *mesh,
+                                       const float *mat_data, size_t mat_size, zend_long instance_count,
+                                       vio_instance_buffer_object *inst, size_t ib_offset)
 {
+    VIO_PROF_BEGIN(prof_total);
+    VIO_PROF_BEGIN(prof_a);
     vio_flush_pending_textures(ctx);
+    VIO_PROF_END(prof_a, VIO_PROF_DI_TEX);
+    VIO_PROF_BEGIN(prof_b);
     vio_apply_mesh_layout(ctx, mesh);
+    VIO_PROF_END(prof_b, VIO_PROF_DI_LAYOUT);
 
     if (ctx->backend->draw_mesh_instanced) {
         if (ctx->backend->push_cbuffers) vio_push_shader_cbuffers(ctx);   /* Vulkan: per-draw uniform upload */
@@ -15101,10 +15205,13 @@ static void vio_draw_instanced_core(vio_context_object *ctx, vio_mesh_object *me
         if (strcmp(ctx->backend->name, "d3d11") == 0 && vio_d3d11.initialized) {
             UINT byte_size = (UINT)mat_size;
 
+            /* A persistent buffer is bound as is: no per-frame ring, no copy. */
+            ID3D11Buffer *persistent_vb = inst ? ((vio_d3d11_buffer *)inst->backend_buffer)->buffer : NULL;
+
             /* Reuse the device's DYNAMIC instance buffer (avoids CreateBuffer per
              * frame). It lives in vio_d3d11 and is released with the device; a
              * function-static outlived the device and a second context drew nothing. */
-            if (!vio_d3d11.draw_instance_buf || vio_d3d11.draw_instance_buf_capacity < byte_size) {
+            if (!persistent_vb && (!vio_d3d11.draw_instance_buf || vio_d3d11.draw_instance_buf_capacity < byte_size)) {
                 if (vio_d3d11.draw_instance_buf) {
                     ID3D11Buffer_Release(vio_d3d11.draw_instance_buf);
                     vio_d3d11.draw_instance_buf = NULL;
@@ -15123,19 +15230,23 @@ static void vio_draw_instanced_core(vio_context_object *ctx, vio_mesh_object *me
                 vio_d3d11.draw_instance_buf_capacity = byte_size;
             }
 
-            /* Upload via Map/Unmap WRITE_DISCARD */
+            /* Upload via Map/Unmap WRITE_DISCARD (not for a persistent buffer) */
             D3D11_MAPPED_SUBRESOURCE mapped = {0};
-            HRESULT hr = ID3D11DeviceContext_Map(vio_d3d11.context,
-                (ID3D11Resource *)vio_d3d11.draw_instance_buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+            HRESULT hr = S_OK;
+            if (!persistent_vb) {
+                hr = ID3D11DeviceContext_Map(vio_d3d11.context,
+                    (ID3D11Resource *)vio_d3d11.draw_instance_buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+                if (SUCCEEDED(hr)) {
+                    memcpy(mapped.pData, mat_data, byte_size);
+                    ID3D11DeviceContext_Unmap(vio_d3d11.context, (ID3D11Resource *)vio_d3d11.draw_instance_buf, 0);
+                }
+            }
             if (SUCCEEDED(hr)) {
-                memcpy(mapped.pData, mat_data, byte_size);
-                ID3D11DeviceContext_Unmap(vio_d3d11.context, (ID3D11Resource *)vio_d3d11.draw_instance_buf, 0);
-
                 /* Bind mesh VB to slot 0, instance VB to slot 1 */
                 vio_d3d11_buffer *vb = (vio_d3d11_buffer *)mesh->backend_vb;
-                ID3D11Buffer *buffers[2] = { vb->buffer, vio_d3d11.draw_instance_buf };
+                ID3D11Buffer *buffers[2] = { vb->buffer, persistent_vb ? persistent_vb : vio_d3d11.draw_instance_buf };
                 UINT strides[2] = { (UINT)mesh->stride, 64 };  /* 64 = sizeof(mat4) */
-                UINT offsets[2] = { 0, 0 };
+                UINT offsets[2] = { 0, persistent_vb ? (UINT)ib_offset : 0 };
                 ID3D11DeviceContext_IASetVertexBuffers(vio_d3d11.context, 0, 2, buffers, strides, offsets);
 
                 /* Flush cbuffers */
@@ -15194,7 +15305,12 @@ static void vio_draw_instanced_core(vio_context_object *ctx, vio_mesh_object *me
              * overflow just skips this draw (the grow happens at next
              * begin_frame, after a full GPU sync). */
             D3D12_GPU_VIRTUAL_ADDRESS instance_gpu = 0;
-            if (vio_d3d12.instance_heap_mapped && byte_size > 0) {
+            VIO_PROF_BEGIN(prof_copy);
+            if (inst) {
+                /* Persistent buffer: the matrices are already in GPU memory, the
+                 * VBV just points into them. Nothing is copied or allocated. */
+                instance_gpu = ((vio_d3d12_buffer *)inst->backend_buffer)->gpu_address + ib_offset;
+            } else if (vio_d3d12.instance_heap_mapped && byte_size > 0) {
                 UINT aligned = (byte_size + 255u) & ~255u;
                 UINT offset = vio_d3d12.instance_heap_offset;
                 /* Never spill past this frame's slice — the bytes beyond it
@@ -15203,8 +15319,12 @@ static void vio_draw_instanced_core(vio_context_object *ctx, vio_mesh_object *me
                     memcpy(vio_d3d12.instance_heap_mapped + offset, mat_data, byte_size);
                     instance_gpu = vio_d3d12.instance_heap_gpu + offset;
                     vio_d3d12.instance_heap_offset = offset + aligned;
+#ifdef VIO_PROFILE_SUBMIT
+                    vio_prof_bytes_copied += byte_size;
+#endif
                 }
             }
+            VIO_PROF_END(prof_copy, VIO_PROF_DI_COPY);
             if (instance_gpu == 0) {
                 /* Slice exhausted (or heap unavailable): skip rather than draw
                  * with another draw's matrices. Heap grows at next begin_frame. */
@@ -15212,6 +15332,7 @@ static void vio_draw_instanced_core(vio_context_object *ctx, vio_mesh_object *me
             }
 
             /* Flush cbuffers */
+            VIO_PROF_BEGIN(prof_cb);
             if (ctx->bound_shader_object) {
                 vio_shader_object *sh = (vio_shader_object *)ctx->bound_shader_object;
                 if (sh->cbuffer_dirty && sh->cbuffer_backend && ctx->backend->update_buffer) {
@@ -15223,35 +15344,13 @@ static void vio_draw_instanced_core(vio_context_object *ctx, vio_mesh_object *me
                     sh->frag_cbuffer_dirty = 0;
                 }
                 vio_push_extra_stage_constants(ctx, sh);
-                /* Allocate per-draw cbuffer slices from linear allocator.
-                 * Bound against THIS frame's slice end (cbuffer_frame_end), not
-                 * heap capacity — spilling past the slice would clobber the
-                 * other in-flight frame's root CBVs (same aliasing class). */
-                if (sh->cbuffer_total_size > 0 && vio_d3d12.cbuffer_heap_mapped) {
-                    UINT aligned = (sh->cbuffer_total_size + 255) & ~255;
-                    UINT offset = vio_d3d12.cbuffer_heap_offset;
-                    if (offset + aligned <= vio_d3d12.cbuffer_frame_end) {
-                        memcpy(vio_d3d12.cbuffer_heap_mapped + offset,
-                               sh->cbuffer_data, sh->cbuffer_total_size);
-                        ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(
-                            vio_d3d12.cmd_list, 0,
-                            vio_d3d12.cbuffer_heap_gpu + offset);
-                        vio_d3d12.cbuffer_heap_offset = offset + aligned;
-                    }
-                }
-                if (sh->frag_cbuffer_total_size > 0 && vio_d3d12.cbuffer_heap_mapped) {
-                    UINT aligned = (sh->frag_cbuffer_total_size + 255) & ~255;
-                    UINT offset = vio_d3d12.cbuffer_heap_offset;
-                    if (offset + aligned <= vio_d3d12.cbuffer_frame_end) {
-                        memcpy(vio_d3d12.cbuffer_heap_mapped + offset,
-                               sh->frag_cbuffer_data, sh->frag_cbuffer_total_size);
-                        ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(
-                            vio_d3d12.cmd_list, 1,
-                            vio_d3d12.cbuffer_heap_gpu + offset);
-                        vio_d3d12.cbuffer_heap_offset = offset + aligned;
-                    }
-                }
+                /* Per-draw cbuffer slices from the linear allocator (re-pointed at the
+                 * previous slice when the block did not change), bounded by THIS
+                 * frame's slice end. */
+                vio_d3d12_push_stage_cbuffer(sh, 0, sh->cbuffer_data, sh->cbuffer_total_size);
+                vio_d3d12_push_stage_cbuffer(sh, 1, sh->frag_cbuffer_data, sh->frag_cbuffer_total_size);
             }
+            VIO_PROF_END(prof_cb, VIO_PROF_DI_CB);
 
             /* Bind vertex buffers: slot 0 = mesh, slot 1 = instances.
              * instance_gpu is this draw's OWN slice in the per-frame ring,
@@ -15327,6 +15426,13 @@ static void vio_draw_instanced_core(vio_context_object *ctx, vio_mesh_object *me
 
     }
 
+    VIO_PROF_END(prof_total, VIO_PROF_DI_TOTAL);
+}
+
+static void vio_draw_instanced_core(vio_context_object *ctx, vio_mesh_object *mesh,
+                                    const float *mat_data, size_t mat_size, zend_long instance_count)
+{
+    vio_draw_instanced_core_ex(ctx, mesh, mat_data, mat_size, instance_count, NULL, 0);
 }
 
 ZEND_FUNCTION(vio_draw_instanced)
@@ -15997,6 +16103,181 @@ ZEND_FUNCTION(vio_submit_packed)
 
     vpk_tables_free(&t);
     RETURN_LONG((zend_long)done);
+}
+
+/* Draw from a VioInstanceBuffer: persistent instance data, drawn many times.
+ * $firstInstance / $instanceCount address 64-byte instances inside the buffer. */
+static void vio_draw_instanced_from_ib(vio_context_object *ctx, vio_mesh_object *mesh,
+                                       vio_instance_buffer_object *ibuf, zend_long first, zend_long count, const char *fn)
+{
+    if (ibuf->context != &ctx->std) {
+        php_error_docref(NULL, E_WARNING, "%s: the instance buffer belongs to another context", fn);
+        return;
+    }
+    if (count <= 0) return;
+    if (first < 0 || (size_t)first + (size_t)count > ibuf->size / VIO_INSTANCE_STRIDE) {
+        zend_value_error("%s(): instances %ld..%ld are outside the buffer (%zu instances)",
+                         fn, (long)first, (long)(first + count), ibuf->size / VIO_INSTANCE_STRIDE);
+        return;
+    }
+    size_t byte_off = (size_t)first * VIO_INSTANCE_STRIDE;
+    size_t bytes = (size_t)count * VIO_INSTANCE_STRIDE;
+    if (ibuf->backend_buffer) {
+        vio_draw_instanced_core_ex(ctx, mesh, NULL, bytes, count, ibuf, byte_off);
+    } else {
+        /* No native path on this backend: draw from the CPU copy. */
+        vio_draw_instanced_core(ctx, mesh, (const float *)(ibuf->shadow + byte_off), bytes, count);
+    }
+}
+
+ZEND_FUNCTION(vio_draw_instanced_buffer)
+{
+    zval *ctx_zval, *mesh_zval, *buf_zval;
+    zend_long count, first = 0;
+
+    ZEND_PARSE_PARAMETERS_START(4, 5)
+        Z_PARAM_OBJECT_OF_CLASS(ctx_zval, vio_context_ce)
+        Z_PARAM_OBJECT_OF_CLASS(mesh_zval, vio_mesh_ce)
+        Z_PARAM_OBJECT_OF_CLASS(buf_zval, vio_instance_buffer_ce)
+        Z_PARAM_LONG(count)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_LONG(first)
+    ZEND_PARSE_PARAMETERS_END();
+
+    vio_context_object *ctx = Z_VIO_CONTEXT_P(ctx_zval);
+    if (!ctx->initialized || !ctx->in_frame) {
+        php_error_docref(NULL, E_WARNING, "Must call vio_draw_instanced_buffer between vio_begin and vio_end");
+        return;
+    }
+    if (vio_bound_shader_is_mesh(ctx, "vio_draw_instanced_buffer")) return;
+    vio_draw_instanced_from_ib(ctx, Z_VIO_MESH_P(mesh_zval), Z_VIO_INSTANCE_BUFFER_P(buf_zval), first, count, "vio_draw_instanced_buffer");
+}
+
+/* vio_instance_buffer($ctx, $data): persistent instance buffer holding packed
+ * mat4 instances (64 bytes each). Created once, drawn with
+ * vio_draw_instanced_buffer / a batch record 'instances' => $buffer, updated in
+ * place with vio_instance_buffer_update. */
+ZEND_FUNCTION(vio_instance_buffer)
+{
+    zval *ctx_zval;
+    zend_string *data;
+    zend_long capacity = 0;
+
+    ZEND_PARSE_PARAMETERS_START(2, 3)
+        Z_PARAM_OBJECT_OF_CLASS(ctx_zval, vio_context_ce)
+        Z_PARAM_STR(data)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_LONG(capacity)
+    ZEND_PARSE_PARAMETERS_END();
+
+    vio_context_object *ctx = Z_VIO_CONTEXT_P(ctx_zval);
+    if (!ctx->initialized) {
+        php_error_docref(NULL, E_WARNING, "Context is not initialized");
+        RETURN_FALSE;
+    }
+    if (ZSTR_LEN(data) == 0 || ZSTR_LEN(data) % VIO_INSTANCE_STRIDE != 0) {
+        zend_argument_value_error(2, "must be a non-empty multiple of %d bytes (packed mat4 instances)", VIO_INSTANCE_STRIDE);
+        RETURN_THROWS();
+    }
+    if (capacity != 0 && (capacity < (zend_long)ZSTR_LEN(data) || capacity % VIO_INSTANCE_STRIDE != 0)) {
+        zend_argument_value_error(3, "must be 0 or a multiple of %d that is at least the length of $data", VIO_INSTANCE_STRIDE);
+        RETURN_THROWS();
+    }
+    size_t size = capacity > 0 ? (size_t)capacity : ZSTR_LEN(data);
+    if (size > (size_t)INT_MAX) {
+        zend_argument_value_error(2, "is too large");
+        RETURN_THROWS();
+    }
+
+    /* Capacity beyond the data: the rest starts zeroed. */
+    unsigned char *padded = NULL;
+    const void *init = ZSTR_VAL(data);
+    if (size > ZSTR_LEN(data)) {
+        padded = ecalloc(1, size);
+        memcpy(padded, ZSTR_VAL(data), ZSTR_LEN(data));
+        init = padded;
+    }
+
+    void *native = NULL;
+    unsigned char *shadow = NULL;
+    if (ctx->backend->persistent_instance_buffers && ctx->backend->create_buffer) {
+        vio_buffer_desc desc = {0};
+        desc.type = VIO_BUFFER_VERTEX;
+        desc.data = init;
+        desc.size = size;
+        native = ctx->backend->create_buffer(&desc);
+        if (padded) efree(padded);
+        if (!native) RETURN_FALSE;
+    } else if (padded) {
+        shadow = padded;            /* already the zero-padded copy */
+    } else {
+        shadow = emalloc(size);
+        memcpy(shadow, ZSTR_VAL(data), size);
+    }
+    object_init_ex(return_value, vio_instance_buffer_ce);
+    vio_instance_buffer_object *b = Z_VIO_INSTANCE_BUFFER_P(return_value);
+    b->size = size;
+    b->backend = ctx->backend;
+    b->backend_buffer = native;
+    b->shadow = shadow;
+    GC_ADDREF(&ctx->std);
+    b->context = &ctx->std;
+}
+
+/* Overwrite instances in place: $data replaces the bytes at $offset (a multiple
+ * of 64; both must lie inside the buffer). Draws recorded after the call see
+ * the new data, draws recorded before it keep the old (ordered on the GPU). */
+ZEND_FUNCTION(vio_instance_buffer_update)
+{
+    zval *buf_zval;
+    zend_string *data;
+    zend_long offset = 0;
+
+    ZEND_PARSE_PARAMETERS_START(2, 3)
+        Z_PARAM_OBJECT_OF_CLASS(buf_zval, vio_instance_buffer_ce)
+        Z_PARAM_STR(data)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_LONG(offset)
+    ZEND_PARSE_PARAMETERS_END();
+
+    vio_instance_buffer_object *b = Z_VIO_INSTANCE_BUFFER_P(buf_zval);
+    if (offset < 0 || offset % VIO_INSTANCE_STRIDE != 0) {
+        zend_argument_value_error(3, "must be a non-negative multiple of %d", VIO_INSTANCE_STRIDE);
+        RETURN_THROWS();
+    }
+    if (ZSTR_LEN(data) == 0 || ZSTR_LEN(data) % VIO_INSTANCE_STRIDE != 0) {
+        zend_argument_value_error(2, "must be a non-empty multiple of %d bytes", VIO_INSTANCE_STRIDE);
+        RETURN_THROWS();
+    }
+    if ((size_t)offset + ZSTR_LEN(data) > b->size) {
+        zend_argument_value_error(2, "does not fit: %zu bytes at offset %ld, the buffer holds %zu", ZSTR_LEN(data), (long)offset, b->size);
+        RETURN_THROWS();
+    }
+    if (!b->context || !((vio_context_object *)((char *)b->context - offsetof(vio_context_object, std)))->initialized) {
+        php_error_docref(NULL, E_WARNING, "vio_instance_buffer_update: the context of the buffer has been destroyed");
+        RETURN_FALSE;
+    }
+    if (b->backend_buffer) {
+        const vio_backend *be = (const vio_backend *)b->backend;
+        be->update_buffer(b->backend_buffer, ZSTR_VAL(data), ZSTR_LEN(data), (size_t)offset);
+    } else {
+        memcpy(b->shadow + offset, ZSTR_VAL(data), ZSTR_LEN(data));
+    }
+    RETURN_TRUE;
+}
+
+/* ['bytes' => int, 'instances' => int, 'native' => bool] */
+ZEND_FUNCTION(vio_instance_buffer_info)
+{
+    zval *buf_zval;
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_OBJECT_OF_CLASS(buf_zval, vio_instance_buffer_ce)
+    ZEND_PARSE_PARAMETERS_END();
+    vio_instance_buffer_object *b = Z_VIO_INSTANCE_BUFFER_P(buf_zval);
+    array_init(return_value);
+    add_assoc_long(return_value, "bytes", (zend_long)b->size);
+    add_assoc_long(return_value, "instances", (zend_long)(b->size / VIO_INSTANCE_STRIDE));
+    add_assoc_bool(return_value, "native", b->backend_buffer != NULL);
 }
 
 ZEND_FUNCTION(vio_render_target)
@@ -18314,11 +18595,43 @@ ZEND_FUNCTION(vio_pop_render_target)
     zval_ptr_dtor(&result);
 }
 
+#ifdef VIO_PROFILE_SUBMIT
+/* vio_profile_submit(): ['section' => ['calls' => int, 'total_ms' => float, 'avg_ns' => float], ...,
+ * 'instance_bytes_copied' => int]; resets the counters. Debug builds only. */
+ZEND_FUNCTION(vio_profile_submit)
+{
+    array_init(return_value);
+    for (int i = 0; i < VIO_PROF_COUNT; i++) {
+        zval s;
+        array_init(&s);
+        add_assoc_long(&s, "calls", (zend_long)vio_prof_calls[i]);
+        add_assoc_double(&s, "total_ms", vio_prof_ns[i] / 1e6);
+        add_assoc_double(&s, "avg_ns", vio_prof_calls[i] ? vio_prof_ns[i] / (double)vio_prof_calls[i] : 0.0);
+        add_assoc_zval(return_value, vio_prof_names[i], &s);
+        vio_prof_ns[i] = 0.0;
+        vio_prof_calls[i] = 0;
+    }
+    add_assoc_long(return_value, "instance_bytes_copied", (zend_long)vio_prof_bytes_copied);
+    vio_prof_bytes_copied = 0;
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_vio_profile_submit, 0, 0, IS_ARRAY, 0)
+ZEND_END_ARG_INFO()
+
+static const zend_function_entry vio_profile_functions[] = {
+    ZEND_FE(vio_profile_submit, arginfo_vio_profile_submit)
+    ZEND_FE_END
+};
+#endif
+
 /* ── Module lifecycle ─────────────────────────────────────────────── */
 
 PHP_MINIT_FUNCTION(vio)
 {
     REGISTER_INI_ENTRIES();
+#ifdef VIO_PROFILE_SUBMIT
+    zend_register_functions(NULL, vio_profile_functions, NULL, type);
+#endif
     le_vio_async_load = zend_register_list_destructors_ex(vio_async_load_dtor, NULL, "vio_async_load", module_number);
     le_vio_async_font = zend_register_list_destructors_ex(vio_async_font_dtor, NULL, "vio_async_font", module_number);
     vio_plugin_registry_init();
@@ -18350,6 +18663,7 @@ PHP_MINIT_FUNCTION(vio)
     vio_compute_pipeline_register();
     vio_acceleration_structure_register();
     vio_bundle_register();
+    vio_instance_buffer_register();
     vio_uniform_set_register();
     vio_rt_pipeline_register();
     vio_work_graph_register();

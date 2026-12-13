@@ -2114,6 +2114,42 @@ function vio_uniform_set(VioContext $context, array $uniforms): VioUniformSet|fa
  */
 function vio_submit_packed(VioContext $context, string $list, array $tables): int {}
 /**
+ * Persistent instance buffer: packed mat4 instances (64 bytes each, like the matrices string of
+ * vio_draw_instanced) that live on the GPU. Create it once from $data, change parts of it with
+ * vio_instance_buffer_update(), draw it as often as needed with vio_draw_instanced_buffer() or a
+ * vio_submit_batch record ('instances' => $buffer) - the instance bytes are NOT copied again per
+ * draw / per frame (vio_draw_instanced copies every call's bytes into a per-frame ring: ~10 MB per
+ * frame for a dense street). Native on D3D11 / D3D12 (a GPU-local vertex buffer); the other backends
+ * keep a CPU copy and draw from it (same result, no upload saving; vio_instance_buffer_info()['native']
+ * tells). $data must be a non-empty multiple of 64 bytes; $capacity (0 or a multiple of 64 at least
+ * strlen($data)) reserves a larger buffer whose tail starts zeroed, for buffers that grow by appending
+ * (fill it later with vio_instance_buffer_update). Returns false when the backend cannot allocate it.
+ */
+function vio_instance_buffer(VioContext $context, string $data, int $capacity = 0): VioInstanceBuffer|false {}
+
+/**
+ * Overwrite part of a persistent instance buffer: $data (a multiple of 64 bytes) replaces the bytes
+ * at byte $offset (a multiple of 64); the range must lie inside the buffer (ValueError otherwise).
+ * Order: update outside vio_begin/vio_end or before the frame's first draw that reads the region.
+ * Inside a frame the backends differ: D3D12 runs the copy before the whole frame, D3D11 and the
+ * CPU-copy backends apply it to the draws recorded after the call. Returns false with a warning
+ * once the buffer's context has been destroyed. A buffer is drawn only with its own context.
+ */
+function vio_instance_buffer_update(VioInstanceBuffer $buffer, string $data, int $offset = 0): bool {}
+
+/**
+ * ['bytes' => int, 'instances' => int, 'native' => bool] - native: the instances live in GPU memory.
+ */
+function vio_instance_buffer_info(VioInstanceBuffer $buffer): array {}
+
+/**
+ * vio_draw_instanced() from a persistent instance buffer: draws $instanceCount instances starting at
+ * instance $firstInstance of $buffer with the bound pipeline. No instance bytes cross the PHP/C
+ * boundary and none are copied. A range outside the buffer throws a ValueError.
+ */
+function vio_draw_instanced_buffer(VioContext $context, VioMesh $mesh, VioInstanceBuffer $buffer, int $instanceCount, int $firstInstance = 0): void {}
+
+/**
  * Record a static draw sequence once (OPEN-ITEMS A38, BUNDLE-PLAN.md). $records
  * are vio_submit_batch records ('mesh' required; 'pipeline', 'textures' =>
  * [slot (int 0..31) => VioTexture], 'uniforms' => [name => int|float|array] optional); the objects are
