@@ -640,9 +640,9 @@ typedef struct _vio_backend {
      * destroy_buffer must cope with a buffer the open frame or a frame in
      * flight still reads, and with one that outlived its context. */
     int   release_mesh_buffers;
-    /* 1 = a second context may be alive (null; OpenGL, where each one has its
-     * own GL context, test 065). D3D11, D3D12, Vulkan and Metal hold one device
-     * per process: a second context would initialise over the first. */
+    /* 1 = the backend keeps no process-wide device state, so any number of
+     * contexts may be alive at once (null). Every other backend holds one
+     * device per process: a second context would initialise over the first. */
     int   concurrent_contexts;
 } vio_backend;
 

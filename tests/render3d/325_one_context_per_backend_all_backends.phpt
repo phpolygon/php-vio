@@ -1,12 +1,13 @@
 --TEST--
-One live context per D3D / Vulkan / Metal backend: a second one is refused, the first keeps working
+One live context per GPU backend: a second one is refused, the first keeps working
 --EXTENSIONS--
 vio
 --FILE--
 <?php
 /* These backends hold one device per process. A second context used to initialise
  * over the first: D3D12 hung, D3D11 and D3D12 crashed once one of the two was
- * destroyed, Vulkan stopped delivering pixels. OpenGL keeps allowing it (065). */
+ * destroyed, Vulkan stopped delivering pixels, and two OpenGL contexts drew into
+ * the same one. */
 $opts = ['width' => 16, 'height' => 16, 'headless' => true];
 
 $warned = [];
@@ -55,21 +56,18 @@ function run_backend(string $name, Closure $create, Closure $red, array &$warned
     return $fail ? 'FAIL: ' . implode('; ', $fail) : 'OK';
 }
 
-foreach (['d3d11', 'd3d12', 'metal', 'vulkan'] as $name) {
+foreach (['opengl', 'd3d11', 'd3d12', 'metal', 'vulkan'] as $name) {
     echo "$name: ", run_backend($name, $create, $red, $warned), "\n";
 }
 
-$g1 = $create('opengl');
-$g2 = $g1 && vio_backend_name($g1) === 'opengl' ? $create('opengl') : null;
-echo 'opengl allows several: ', $g2 === null ? 'skip (unavailable)' : ($g2 ? 'yes' : 'no'), "\n";
 $n1 = $create('null');
 $n2 = $create('null');
 echo 'null allows several: ', ($n1 && $n2 ? 'yes' : 'no'), "\n";
 ?>
 --EXPECTF--
+opengl: %r(?:OK|skip \(.*\))%r
 d3d11: %r(?:OK|skip \(.*\))%r
 d3d12: %r(?:OK|skip \(.*\))%r
 metal: %r(?:OK|skip \(.*\))%r
 vulkan: %r(?:OK|skip \(.*\))%r
-opengl allows several: %r(?:yes|skip \(unavailable\))%r
 null allows several: yes

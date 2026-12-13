@@ -13,7 +13,8 @@ require __DIR__ . '/../skipif_gl.inc';
 // so beginning a frame on A must not prevent beginning a frame on B,
 // and ending B must not end A.
 $ctxA = vio_create("opengl", ["width" => 32, "height" => 32, "headless" => true]);
-$ctxB = vio_create("opengl", ["width" => 48, "height" => 48, "headless" => true]);
+// Only one GPU context per backend can be alive (test 325): B is a null one.
+$ctxB = vio_create("null", ["width" => 48, "height" => 48]);
 if (!$ctxA || !$ctxB) { echo "SKIP\n"; exit; }
 
 var_dump($ctxA instanceof VioContext);
@@ -51,12 +52,8 @@ vio_begin($ctxB);
 vio_end($ctxB);
 echo "sequential alternation OK\n";
 
-// ── Reading pixels from one ctx must not be affected by the other's
-// state. Each readback comes from its own framebuffer. ──────────────
-$pxA = vio_read_pixels($ctxA);
-$pxB = vio_read_pixels($ctxB);
-var_dump(strlen($pxA) === 32 * 32 * 4);
-var_dump(strlen($pxB) === 48 * 48 * 4);
+// ── Frames on the other context must not change what A reads back. ──
+var_dump(ord(vio_read_pixels($ctxA)[0]) === 51);
 
 // ── Destroying one ctx while the other is in-frame must not crash.
 // (Engine code can hold both ctxs and the editor side may dispose the
@@ -65,6 +62,7 @@ vio_begin($ctxA);
 vio_destroy($ctxB);  // B done; A still alive and in-frame
 vio_clear($ctxA, 0.0, 0.0, 1.0, 1.0);
 vio_end($ctxA);
+var_dump(ord(vio_read_pixels($ctxA)[2]) === 255);
 echo "destroy-B during-A OK\n";
 
 vio_destroy($ctxA);

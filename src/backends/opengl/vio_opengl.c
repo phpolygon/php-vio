@@ -3559,7 +3559,6 @@ static int opengl_supports_feature(vio_feature feature)
 
 static const vio_backend opengl_backend = {
     .name              = "opengl",
-    .concurrent_contexts = 1,
     .texture_limits = opengl_texture_limits,
     .api_version       = VIO_BACKEND_API_VERSION,
     .init              = opengl_init,
