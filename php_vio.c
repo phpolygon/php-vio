@@ -15918,7 +15918,20 @@ static void vpk_set(vio_context_object *ctx, vio_shader_object *sh, vpk_slots *s
 {
     const char *name = t->names[which];
     if (!name) return;
-    if (is_gl) { vio_apply_uvalue_gl(ctx, name, uv); return; }
+    if (is_gl) {
+        /* Ask once per bound shader which managed names its program has: on OpenGL
+         * every write costs a driver query, also for a name that is not there. */
+        if (sh && ctx->backend->has_uniform) {
+            if (slots->sh != (void *)sh) {
+                slots->sh = sh;
+                for (int i = 0; i < VPK_N_COUNT; i++)
+                    slots->res[i].found = t->names[i] && ctx->backend->has_uniform(t->names[i]);
+            }
+            if (!slots->res[which].found) return;
+        }
+        vio_apply_uvalue_gl(ctx, name, uv);
+        return;
+    }
     if (!sh) return;
     if (slots->sh != (void *)sh) {
         slots->sh = sh;

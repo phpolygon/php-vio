@@ -2257,6 +2257,14 @@ static void opengl_set_uniform(const char *name, const void *data, int count, in
     }
 }
 
+static int opengl_has_uniform(const char *name)
+{
+    if (!vio_gl.initialized) return 0;
+    GLint program = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+    return program > 0 && gl_uniform_location((GLuint)program, name) >= 0;
+}
+
 static int opengl_create_uniform_buffer(void *buf_obj, int size, const void *initial_data, int binding)
 {
     vio_buffer_object *buf = (vio_buffer_object *)buf_obj;
@@ -3612,6 +3620,7 @@ static const vio_backend opengl_backend = {
     .set_viewport      = opengl_set_viewport,
     .set_viewports     = opengl_set_viewports,
     .set_uniform       = opengl_set_uniform,
+    .has_uniform       = opengl_has_uniform,
     .destroy_buffer_obj    = opengl_destroy_buffer_obj,
     .destroy_texture_obj   = opengl_destroy_texture_obj,
     .destroy_shader_obj    = opengl_destroy_shader_obj,

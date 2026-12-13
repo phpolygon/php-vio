@@ -265,6 +265,10 @@ typedef struct _vio_backend {
 
     /* State binding */
     void  (*set_uniform)(const char *name, const void *data, int count, int type);
+    /* 1 = the bound program has a uniform of this name. For callers that write many
+     * names per draw (vio_submit_packed) to skip the absent ones. NULL = backends
+     * whose uniforms vio resolves from the reflection. */
+    int   (*has_uniform)(const char *name);
     void  (*bind_texture)(void *texture, int slot);
     void  (*set_viewport)(int x, int y, int width, int height);
     /* Several viewports at once (vio_viewports, VIO_FEATURE_MULTI_VIEWPORT):
