@@ -1131,6 +1131,15 @@ static void opengl_dispatch_compute(vio_compute_cmd *cmd)
         return;
     }
 
+    /* A dispatch must not change what later draws see: the graphics program and
+     * the buffers on the binding points the kernel borrows come back below. */
+    GLint prev_program = 0, prev_ssbo[VIO_GL_COMPUTE_MAX_BINDINGS] = {0}, prev_ubo = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prev_program);
+    for (int i = 0; i < cp->binding_count; i++) {
+        glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_BINDING, (GLuint)cp->bindings[i].slot, &prev_ssbo[i]);
+    }
+    if (cp->ubo) glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, (GLuint)cp->params_binding, &prev_ubo);
+
     glUseProgram(cp->program);
 
     /* SSBOs: GL_SHADER_STORAGE_BUFFER binding namespace, slot == GLSL binding. */
@@ -1168,12 +1177,12 @@ static void opengl_dispatch_compute(vio_compute_cmd *cmd)
         glBindImageTexture((GLuint)cp->images[i].slot, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA8);
     }
 
-    /* Unbind so the SSBOs/UBO aren't left bound to these points. */
     for (int i = 0; i < cp->binding_count; i++) {
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, (GLuint)cp->bindings[i].slot, 0);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, (GLuint)cp->bindings[i].slot, (GLuint)prev_ssbo[i]);
     }
-    if (cp->ubo) glBindBufferBase(GL_UNIFORM_BUFFER, (GLuint)cp->params_binding, 0);
-    glUseProgram(0);
+    if (cp->ubo) glBindBufferBase(GL_UNIFORM_BUFFER, (GLuint)cp->params_binding, (GLuint)prev_ubo);
+    /* A program deleted while current is gone once the kernel replaced it. */
+    glUseProgram(prev_program && glIsProgram((GLuint)prev_program) ? (GLuint)prev_program : 0);
 
     if (vio_gl.caps.has_debug_output || getenv("VIO_GL_COMPUTE_DEBUG")) {
         opengl_drain_gl_errors("dispatch_compute");
@@ -2255,6 +2264,14 @@ static void opengl_set_uniform(const char *name, const void *data, int count, in
                 break;
         }
     }
+}
+
+static int opengl_has_uniform(const char *name)
+{
+    if (!vio_gl.initialized) return 0;
+    GLint program = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+    return program > 0 && gl_uniform_location((GLuint)program, name) >= 0;
 }
 
 static int opengl_create_uniform_buffer(void *buf_obj, int size, const void *initial_data, int binding)
@@ -3612,6 +3629,7 @@ static const vio_backend opengl_backend = {
     .set_viewport      = opengl_set_viewport,
     .set_viewports     = opengl_set_viewports,
     .set_uniform       = opengl_set_uniform,
+    .has_uniform       = opengl_has_uniform,
     .destroy_buffer_obj    = opengl_destroy_buffer_obj,
     .destroy_texture_obj   = opengl_destroy_texture_obj,
     .destroy_shader_obj    = opengl_destroy_shader_obj,

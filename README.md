@@ -184,7 +184,7 @@ More scripts are in [`examples/`](examples): a window, a triangle, input, a cust
 | Desktop | `vio_window`, `vio_menu_bar`, `vio_popup_menu`, `vio_file_dialog`, `vio_message_box`, `vio_notify`, `vio_tray`, `vio_set_progress`, `vio_on_drop`, `vio_set_cursor`, `vio_set_window_icon`, `vio_open_url`, `vio_a11y_update`, `vio_platform_info` |
 | Input | `vio_key_pressed`, `vio_mouse_position`, `vio_mouse_button`, `vio_on_key`, `vio_on_char`, `vio_on_preedit`, `vio_gamepads`, `vio_touch_count`, `vio_clipboard_get`, `vio_inject_key`, `vio_input_replay` |
 | 2D | `vio_rect`, `vio_rounded_rect`, `vio_circle`, `vio_line`, `vio_sprite`, `vio_text`, `vio_push_transform`, `vio_push_scissor`, `vio_draw_2d` |
-| 3D | `vio_mesh`, `vio_shader`, `vio_pipeline`, `vio_bind_pipeline`, `vio_set_uniform`, `vio_draw`, `vio_draw_instanced`, `vio_draw_indirect`, `vio_submit_batch`, `vio_bundle`, `vio_draw_mesh_tasks` |
+| 3D | `vio_mesh`, `vio_shader`, `vio_pipeline`, `vio_bind_pipeline`, `vio_set_uniform`, `vio_draw`, `vio_draw_instanced`, `vio_draw_indirect`, `vio_submit_batch`, `vio_submit_packed`, `vio_uniform_set`, `vio_bundle`, `vio_draw_mesh_tasks` |
 | Render targets | `vio_render_target`, `vio_bind_render_target`, `vio_render_target_texture`, `vio_read_render_target`, `vio_generate_mipmaps`, `vio_viewports` |
 | Textures | `vio_texture`, `vio_texture_3d`, `vio_texture_ktx2`, `vio_cubemap`, `vio_bind_texture`, `vio_texture_update`, `vio_texture_index`, `vio_texture_load_async` |
 | Fonts | `vio_font`, `vio_text`, `vio_text_measure`, `vio_font_has_glyph`, `vio_font_load_async` |

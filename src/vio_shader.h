@@ -57,6 +57,14 @@ typedef struct _vio_shader_stage_cb {
     int               block_binding;   /* binding of its named uniform block, -1 = none */
 } vio_shader_stage_cb;
 
+/* The constant-buffer slice the last draw pushed for a stage (D3D12): GPU address, allocator
+ * epoch and whether the stage's block has changed since. */
+typedef struct _vio_cb_slice_cache {
+    uint64_t gpu;
+    uint64_t epoch;
+    int      stale;
+} vio_cb_slice_cache;
+
 typedef struct _vio_shader_object {
     unsigned int      program;       /* GL program ID (0 if not OpenGL) */
     vio_shader_format format;
@@ -98,6 +106,11 @@ typedef struct _vio_shader_object {
     int               cbuffer_dirty;    /* 1 if data changed since last upload */
     /* Fragment stage constant buffer */
     unsigned char    *frag_cbuffer_data;   /* frag_cbuffer_total_size bytes (emalloc) */
+    /* D3D12: the constant-buffer slice the last draw pushed for each stage. A draw whose
+     * block did not change points the root CBV at that slice again instead of copying a new
+     * one. Every writer of cbuffer_data / frag_cbuffer_data that changes bytes must set
+     * `stale` (vio_apply_uvalue_cb, vio_apply_ubo_stage). */
+    vio_cb_slice_cache cb_slice[2];
     vio_uniform_entry *frag_uniforms;      /* frag_uniform_count entries (emalloc) */
     int               frag_uniform_count;
     int               frag_cbuffer_total_size;
@@ -132,6 +145,9 @@ typedef struct _vio_shader_object {
      * hot draw path (replaces a linear strcmp scan run for every uniform set).
      * NULL until first use; freed in vio_shader_free_object. */
     HashTable        *uniform_lookup;
+    /* Process-unique, never reused: a cache keyed on a shader (VioUniformSet) must not
+     * hit a freed shader whose address the allocator handed to a new one. */
+    uint64_t          serial;
     int               valid;
     const struct _vio_backend *backend;
     unsigned int gl_generation;   /* OpenGL: context generation that owns the GL names (vio_opengl.c) */

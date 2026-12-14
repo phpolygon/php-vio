@@ -265,6 +265,10 @@ typedef struct _vio_backend {
 
     /* State binding */
     void  (*set_uniform)(const char *name, const void *data, int count, int type);
+    /* 1 = the bound program has a uniform of this name. For callers that write many
+     * names per draw (vio_submit_packed) to skip the absent ones. NULL = backends
+     * whose uniforms vio resolves from the reflection. */
+    int   (*has_uniform)(const char *name);
     void  (*bind_texture)(void *texture, int slot);
     void  (*set_viewport)(int x, int y, int width, int height);
     /* Several viewports at once (vio_viewports, VIO_FEATURE_MULTI_VIEWPORT):
@@ -627,13 +631,30 @@ typedef struct _vio_backend {
      * like the headless FBO), resized to the window first. 0 = none. */
     unsigned int (*swapchain_fbo)(void *swapchain);
 
+    /* ── Persistent instance buffers (vio_instance_buffer) ───────────────
+     * 1 = the backend draws vio_draw_instanced_buffer / batch 'instances' =>
+     * VioInstanceBuffer straight from a GPU vertex buffer created through the
+     * create_buffer slot (type VIO_BUFFER_VERTEX with data, updated through
+     * update_buffer). 0 = the frontend keeps a CPU copy and draws from it like
+     * vio_draw_instanced (correct everywhere, no upload saving). */
+    int   persistent_instance_buffers;
     /* 1 = the frontend (vio_mesh_free_object) releases a mesh's backend_vb /
      * backend_ib through destroy_buffer when the mesh is freed (backends whose
      * meshes are plain create_buffer buffers and have no destroy_mesh slot).
      * destroy_buffer must cope with a buffer the open frame or a frame in
      * flight still reads, and with one that outlived its context. */
     int   release_mesh_buffers;
+    /* 1 = the backend keeps no process-wide device state, so any number of
+     * contexts may be alive at once (null). Every other backend holds one
+     * device per process: a second context would initialise over the first. */
+    int   concurrent_contexts;
 } vio_backend;
+
+/* The one live context of a backend: claim it for `owner`, release what `owner`
+ * holds (safe to repeat), and ask whether it is taken. */
+int  vio_backend_busy(const vio_backend *backend);
+void vio_backend_claim(const vio_backend *backend, const void *owner);
+void vio_backend_release(const void *owner);
 
 #define VIO_MAX_FRAGMENT_STORAGE 4
 /*

@@ -144,6 +144,7 @@ static int null_supports_feature(vio_feature feature)
 
 static const vio_backend null_backend = {
     .name              = "null",
+    .concurrent_contexts = 1,
     .api_version       = VIO_BACKEND_API_VERSION,
     .init              = null_init,
     .shutdown          = null_shutdown,

@@ -356,6 +356,10 @@ typedef struct _vio_d3d11_swapchain {
 static vio_d3d11_swapchain  d3d11_main_sc;
 static vio_d3d11_swapchain *d3d11_cur_sc;   /* NULL: the main window's fields are loaded */
 
+static void d3d11_apply_vs_storage(void);
+static void d3d11_unbind_vs_storage(void);
+static void d3d11_release_vs_storage_srv(void);
+
 static void d3d11_shutdown(void)
 {
     d3d11_bundles_sweep();
@@ -369,6 +373,7 @@ static void d3d11_shutdown(void)
             if (vio_d3d11.ts_mark[i][m]) { ID3D11Query_Release(vio_d3d11.ts_mark[i][m]); vio_d3d11.ts_mark[i][m] = NULL; }
     }
     if (!vio_d3d11.initialized) return;
+    d3d11_release_vs_storage_srv();
 
     /* Ensure GPU is idle before releasing */
     if (vio_d3d11.context) {
@@ -3248,6 +3253,7 @@ static void d3d11_apply_fs_storage(void)
 static void d3d11_draw(vio_draw_cmd *cmd)
 {
     d3d11_apply_fs_storage();
+    d3d11_apply_vs_storage();
     if (!cmd) return;
     /* Nothing bound yet: no vertex shader on the context. WARP draws nothing,
      * hardware drivers remove the device (test 173). */
@@ -3270,6 +3276,7 @@ static void d3d11_draw(vio_draw_cmd *cmd)
 static void d3d11_draw_indexed(vio_draw_indexed_cmd *cmd)
 {
     d3d11_apply_fs_storage();
+    d3d11_apply_vs_storage();
     if (!cmd) return;
     if (!d3d11_current_pipeline) return;   /* see d3d11_draw */
 
@@ -3297,12 +3304,31 @@ static void d3d11_draw_indexed(vio_draw_indexed_cmd *cmd)
 
 /* ── Graphics-stage storage buffers (Path B: readback-free instancing) ──── */
 
-/* SRV for the currently bound vertex-stage storage buffer + the register it
- * was bound to, so draw_instanced_from_storage can leave it bound and the next
- * bind (or teardown) can release it. Immediate context; single binding at a
- * time is enough for the instance-matrix use case. */
+/* SRV for the currently bound vertex-stage storage buffer + its register. It
+ * stays until the next bind or shutdown, like on the other backends. Immediate
+ * context; single binding at a time is enough for the instance-matrix use case. */
 static ID3D11ShaderResourceView *s_vs_storage_srv = NULL;
 static int s_vs_storage_slot = -1;
+
+/* Before a draw that reads the buffer: D3D11 takes the SRV off the stage by
+ * itself when a compute pass writes the same buffer. */
+static void d3d11_apply_vs_storage(void)
+{
+    if (s_vs_storage_srv) {
+        ID3D11DeviceContext_VSSetShaderResources(vio_d3d11.context,
+            (UINT)s_vs_storage_slot, 1, &s_vs_storage_srv);
+    }
+}
+
+/* Off the stage, but still bound as far as later draws are concerned. */
+static void d3d11_unbind_vs_storage(void)
+{
+    if (s_vs_storage_srv) {
+        ID3D11ShaderResourceView *nullsrv = NULL;
+        ID3D11DeviceContext_VSSetShaderResources(vio_d3d11.context,
+            (UINT)s_vs_storage_slot, 1, &nullsrv);
+    }
+}
 
 static void d3d11_release_vs_storage_srv(void)
 {
@@ -3380,6 +3406,7 @@ static void d3d11_draw_instanced_from_storage(void *mesh_obj, int instance_count
     vio_d3d11_buffer *vb = (vio_d3d11_buffer *)mesh->backend_vb;
     if (!vb) return;
     d3d11_bind_vertex_slots(vb->buffer, (UINT)mesh->stride);
+    d3d11_apply_vs_storage();
 
     if (mesh->index_count > 0 && mesh->backend_ib) {
         vio_d3d11_buffer *ib = (vio_d3d11_buffer *)mesh->backend_ib;
@@ -3391,9 +3418,6 @@ static void d3d11_draw_instanced_from_storage(void *mesh_obj, int instance_count
         ID3D11DeviceContext_DrawInstanced(vio_d3d11.context,
             (UINT)mesh->vertex_count, (UINT)instance_count * d3d11_current_pipeline->views, 0, 0);
     }
-
-    /* Release the SRV now that the draw is recorded (immediate context). */
-    d3d11_release_vs_storage_srv();
 }
 
 /* Indirect draw (GAP-PHASE5 Block 8): one DrawIndexedInstancedIndirect /
@@ -3408,6 +3432,7 @@ static void d3d11_draw_indirect(void *mesh_obj, void *args_buffer, int max_draws
     vio_d3d11_buffer *vb = (vio_d3d11_buffer *)mesh->backend_vb;
     if (!vb) return;
     d3d11_bind_vertex_slots(vb->buffer, (UINT)mesh->stride);
+    d3d11_apply_vs_storage();
     UINT mv = d3d11_current_pipeline->views;
     if (mv > 1) {
         /* Multiview by instancing: every record's instances x views. The records
@@ -3438,7 +3463,6 @@ static void d3d11_draw_indirect(void *mesh_obj, void *args_buffer, int max_draws
             ID3D11DeviceContext_Unmap(vio_d3d11.context, (ID3D11Resource *)staging, 0);
         }
         ID3D11Buffer_Release(staging);
-        d3d11_release_vs_storage_srv();
         return;
     }
     if (mesh->index_count > 0 && mesh->backend_ib) {
@@ -3453,7 +3477,6 @@ static void d3d11_draw_indirect(void *mesh_obj, void *args_buffer, int max_draws
             ID3D11DeviceContext_DrawInstancedIndirect(vio_d3d11.context, args->buffer, (UINT)(offset + (size_t)i * 16));
         }
     }
-    d3d11_release_vs_storage_srv();
 }
 
 static void d3d11_present(void)
@@ -3856,6 +3879,7 @@ static void d3d11_dispatch_compute(vio_compute_cmd *cmd)
     UINT                       uav_slots[VIO_D3D11_COMPUTE_MAX_BINDINGS] = {0};
     int                        uav_n = 0;
 
+    d3d11_unbind_vs_storage();   /* a kernel may write the buffer the vertex stage reads */
     ID3D11DeviceContext_CSSetShader(ctx, cp->cs, NULL, 0);
 
     if (cp->params_buf && cp->cbv_register >= 0) {
@@ -4766,6 +4790,7 @@ static const vio_backend d3d11_backend = {
     .create_swapchain  = d3d11_create_swapchain,
     .set_swapchain     = d3d11_set_swapchain,
     .destroy_swapchain = d3d11_destroy_swapchain,
+    .persistent_instance_buffers = 1,
     .release_mesh_buffers = 1,
 };
 

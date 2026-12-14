@@ -650,7 +650,7 @@ void vio_2d_flush(vio_2d_state *state)
                 : (rgba8_target ? d3d->pso_shapes_rgba8 : d3d->pso_shapes);
             if (wanted_pso != current_pso) {
                 current_pso = wanted_pso;
-                ID3D12GraphicsCommandList_SetPipelineState(cl, current_pso);
+                vio_d3d12_set_pso(cl, current_pso);
             }
 
             /* Bind texture via SRV table */
