@@ -96,9 +96,11 @@ Download platform-specific binaries from the [Releases](https://github.com/phpol
 - macOS ARM64 (Apple Silicon)
 - Windows x64
 
-There is no prebuilt binary for Intel Macs and CI does not build for them; building from source is untested there.
+> **Intel Macs (macOS x86_64) are deprecated; prebuilt binaries are removed.** [v2.50.4](https://github.com/phpolygon/php-vio/releases/tag/v2.50.4) is the last release with a binary for them. CI no longer builds or tests Intel Macs, so `pie install` falls back to compiling from source there. Building from source is untested and unsupported.
 
 ### From Source (macOS)
+
+Supported on Apple Silicon. Intel Macs are deprecated (see above).
 
 ```bash
 brew install php glfw glslang spirv-cross ffmpeg harfbuzz vulkan-loader vulkan-headers molten-vk
