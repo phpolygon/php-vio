@@ -534,7 +534,7 @@ if test "$PHP_VIO" != "no"; then
     src/backends/vulkan/vio_vulkan_upscale.c \
     src/vio_miniaudio_impl.c \
     vendor/glad/src/glad.c \
-    vendor/stb/stb_image_impl.c \
+    src/vio_image.c \
     vendor/stb/stb_truetype_impl.c \
     vendor/stb/stb_rect_pack_impl.c \
     vendor/stb/stb_image_write_impl.c \

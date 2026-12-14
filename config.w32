@@ -78,7 +78,7 @@ if (PHP_VIO != "no") {
         "src\\backends\\d3d12\\vio_dxc.cpp " +
         "src\\vio_miniaudio_impl.c " +
         "vendor\\glad\\src\\glad.c " +
-        "vendor\\stb\\stb_image_impl.c " +
+        "src\\vio_image.c " +
         "vendor\\stb\\stb_truetype_impl.c " +
         "vendor\\stb\\stb_rect_pack_impl.c " +
         "vendor\\stb\\stb_image_write_impl.c " +

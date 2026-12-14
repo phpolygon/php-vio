@@ -52,7 +52,7 @@ ZEND_TSRMLS_CACHE_DEFINE()
 #include "src/upscale/vio_upscaler.h"
 #include "include/vio_constants.h"
 #include "include/vio_plugin.h"
-#include "vendor/stb/stb_image.h"
+#include "src/vio_image.h"
 #include "vendor/stb/stb_image_write.h"
 #ifndef PHP_WIN32
 #include <pthread.h>
@@ -5473,9 +5473,9 @@ ZEND_FUNCTION(vio_texture)
         zero_filled = 1;
     } else if (file_zval && Z_TYPE_P(file_zval) == IS_STRING) {
         /* Load from file using stb_image */
-        pixels = stbi_load(Z_STRVAL_P(file_zval), &w, &h, &channels, 4);
+        pixels = vio_image_load(Z_STRVAL_P(file_zval), &w, &h, &channels, 4);
         if (!pixels) {
-            php_error_docref(NULL, E_WARNING, "Failed to load texture: %s", stbi_failure_reason());
+            php_error_docref(NULL, E_WARNING, "Failed to load texture: %s", vio_image_failure_reason());
             zval_ptr_dtor(&tex_zval);
             RETURN_FALSE;
         }
@@ -5524,7 +5524,7 @@ ZEND_FUNCTION(vio_texture)
 
     if (extended && (from_stbi || zero_filled)) {
         php_error_docref(NULL, E_WARNING, "vio_texture: 'format' / 'layers' / 'mip_levels' need raw 'data' (not 'file' or a zero-filled storage image)");
-        if (from_stbi) stbi_image_free(pixels); else efree(pixels);
+        if (from_stbi) vio_image_free(pixels); else efree(pixels);
         zval_ptr_dtor(&tex_zval);
         RETURN_FALSE;
     }
@@ -5580,7 +5580,7 @@ ZEND_FUNCTION(vio_texture)
         tex->backend_texture = ctx->backend->create_texture(&desc);
         if (srgb && !tex->backend_texture) {
             php_error_docref(NULL, E_WARNING, "vio_texture: backend texture creation failed (sRGB, %dx%d)", w, h);
-            if (from_stbi) stbi_image_free(pixels);
+            if (from_stbi) vio_image_free(pixels);
             zval_ptr_dtor(&tex_zval);
             RETURN_FALSE;
         }
@@ -5595,7 +5595,7 @@ ZEND_FUNCTION(vio_texture)
 #endif
 
     if (from_stbi) {
-        stbi_image_free(pixels);
+        vio_image_free(pixels);
     } else if (zero_filled) {
         efree(pixels);
     }
@@ -13500,22 +13500,22 @@ ZEND_FUNCTION(vio_compare_images)
     }
 
     int rw, rh, rn, cw, ch, cn;
-    unsigned char *ref_data = stbi_load(ref_path, &rw, &rh, &rn, 4);
+    unsigned char *ref_data = vio_image_load(ref_path, &rw, &rh, &rn, 4);
     if (!ref_data) {
         php_error_docref(NULL, E_WARNING, "Failed to load reference image: %s", ref_path);
         RETURN_FALSE;
     }
 
-    unsigned char *cur_data = stbi_load(cur_path, &cw, &ch, &cn, 4);
+    unsigned char *cur_data = vio_image_load(cur_path, &cw, &ch, &cn, 4);
     if (!cur_data) {
-        stbi_image_free(ref_data);
+        vio_image_free(ref_data);
         php_error_docref(NULL, E_WARNING, "Failed to load current image: %s", cur_path);
         RETURN_FALSE;
     }
 
     if (rw != cw || rh != ch) {
-        stbi_image_free(ref_data);
-        stbi_image_free(cur_data);
+        vio_image_free(ref_data);
+        vio_image_free(cur_data);
         array_init(return_value);
         add_assoc_bool(return_value, "passed", 0);
         add_assoc_double(return_value, "diff_ratio", 1.0);
@@ -13563,8 +13563,8 @@ ZEND_FUNCTION(vio_compare_images)
     zend_string *diff_str = zend_string_init((char *)diff_data, total_pixels * 4, 0);
     efree(diff_data);
 
-    stbi_image_free(ref_data);
-    stbi_image_free(cur_data);
+    vio_image_free(ref_data);
+    vio_image_free(cur_data);
 
     array_init(return_value);
     add_assoc_bool(return_value, "passed", passed);
@@ -14629,7 +14629,7 @@ static void *vio_texture_load_thread(void *arg)
 #endif
 {
     vio_async_texture_load *load = (vio_async_texture_load *)arg;
-    load->data = stbi_load(load->path, &load->width, &load->height, &load->channels, 4);
+    load->data = vio_image_load(load->path, &load->width, &load->height, &load->channels, 4);
     if (!load->data) {
         load->failed = 1;
     }
@@ -14729,7 +14729,7 @@ ZEND_FUNCTION(vio_texture_load_poll)
     add_assoc_stringl(return_value, "data", (char *)load->data, load->width * load->height * 4);
     /* Only when asked for: the result can be passed to vio_texture() as is. */
     if (load->srgb) add_assoc_bool(return_value, "srgb", 1);
-    stbi_image_free(load->data);
+    vio_image_free(load->data);
     load->data = NULL;
 }
 
@@ -14742,7 +14742,7 @@ static void vio_async_load_dtor(zend_resource *res)
             usleep(1000);
         }
         if (load->data) {
-            stbi_image_free(load->data);
+            vio_image_free(load->data);
         }
         if (load->path) {
             efree(load->path);
@@ -17306,10 +17306,10 @@ ZEND_FUNCTION(vio_cubemap)
                     continue;
                 }
                 int w, h, ch;
-                unsigned char *data = stbi_load(Z_STRVAL_P(face_path), &w, &h, &ch, 4);
+                unsigned char *data = vio_image_load(Z_STRVAL_P(face_path), &w, &h, &ch, 4);
                 if (!data) {
                     php_error_docref(NULL, E_WARNING, "Failed to load cubemap face %d: %s",
-                        face_idx, stbi_failure_reason());
+                        face_idx, vio_image_failure_reason());
                     ok = 0;
                     break;
                 }
@@ -17372,7 +17372,7 @@ ZEND_FUNCTION(vio_cubemap)
         }
 
         for (int i = 0; i < 6; i++) {
-            if (owned_kind[i] == 1) stbi_image_free(owned[i]);
+            if (owned_kind[i] == 1) vio_image_free(owned[i]);
             else if (owned_kind[i] == 2) efree(owned[i]);
         }
 
