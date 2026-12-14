@@ -1,3 +1,26 @@
+# [2.51.0](https://github.com/phpolygon/php-vio/compare/v2.50.4...v2.51.0) (2026-12-14)
+
+
+### Bug Fixes
+
+* **context:** refuse a second live D3D11, D3D12, Vulkan or Metal context ([eadcea0](https://github.com/phpolygon/php-vio/commit/eadcea0f14e13a449d0173b3f2ae3782bdd1a5b5))
+* **opengl,d3d11:** keep the graphics bindings across compute dispatches and storage draws ([fa043cd](https://github.com/phpolygon/php-vio/commit/fa043cd123a7641d48e8af7c48fd996d18d7ffe4))
+* **opengl:** refuse a second live context too ([e7b2ecc](https://github.com/phpolygon/php-vio/commit/e7b2ecc7d475a1b4a0b9836a31e10062e5b197d2))
+
+
+### Features
+
+* **render3d:** vio_submit_packed native packed draw list and vio_uniform_set ([42794ec](https://github.com/phpolygon/php-vio/commit/42794ec1698909272c6ca1dad41da28392bae8b1))
+* **submit:** persistent instance buffers, D3D12 constant-slice reuse, submit profiling ([c301a67](https://github.com/phpolygon/php-vio/commit/c301a67500b3550cca6973eb918cadaf7ad835c1)), closes [#139](https://github.com/phpolygon/php-vio/issues/139) [#139](https://github.com/phpolygon/php-vio/issues/139)
+
+
+### Performance Improvements
+
+* **d3d12:** flag changed constant blocks instead of comparing them ([9225d72](https://github.com/phpolygon/php-vio/commit/9225d727936e0fcfb263d5d3c7076fdfead91da6))
+* **d3d12:** skip the pipeline state a draw's mesh layout already set ([9bae716](https://github.com/phpolygon/php-vio/commit/9bae716d8b6d085ead46017460f7fd4bf0e84dd9))
+* **opengl:** skip managed uniforms a program lacks in vio_submit_packed ([cd73303](https://github.com/phpolygon/php-vio/commit/cd733030246c94942236b578a507be8e06e3cbe1))
+* **uniforms:** compare a uniform's bytes inline ([4fc3179](https://github.com/phpolygon/php-vio/commit/4fc3179fa2dc36ebee20a37ab83c025d407c27dd))
+
 ## [2.50.4](https://github.com/phpolygon/php-vio/compare/v2.50.3...v2.50.4) (2026-12-11)
 
 
