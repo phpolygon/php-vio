@@ -808,6 +808,10 @@ typedef struct _vio_d3d12_state {
      * input-layout variant from it. */
     vio_mesh_layout  mesh_layout;
     uint32_t         applied_layout_key;
+    /* The last vio_d3d12_set_pso(): which list got which state. pso_on_list is
+     * NULL after vio_d3d12_forget_pso(). */
+    ID3D12GraphicsCommandList *pso_list;
+    ID3D12PipelineState       *pso_on_list;
     /* Named marks (vio_gpu_timestamp) after the pair: VIO_GPU_TS_PER_FRAME
      * queries per slot. */
     vio_gpu_mark_names  ts_marks[VIO_D3D12_MAX_FRAME_COUNT];
@@ -823,6 +827,23 @@ extern vio_d3d12_state vio_d3d12;
  * regrow, a bundle recording starting / stopping): a root-CBV slice cached under an older
  * value no longer holds what it held (php_vio.c, per-shader cache). */
 extern uint64_t vio_d3d12_cbuffer_epoch;
+
+/* Every SetPipelineState goes through here, so a repeated one can be skipped
+ * (apply_mesh_layout runs on every draw of a mesh with a layout). Whatever
+ * changes a list's pipeline state another way calls vio_d3d12_forget_pso():
+ * list reset or creation, ExecuteBundle, SetPipelineState1, SetProgram and
+ * foreign code recording on the list. Test 326 holds the call sites to this. */
+static inline void vio_d3d12_set_pso(ID3D12GraphicsCommandList *list, ID3D12PipelineState *pso)
+{
+    ID3D12GraphicsCommandList_SetPipelineState(list, pso);
+    vio_d3d12.pso_list = list;
+    vio_d3d12.pso_on_list = pso;
+}
+
+static inline void vio_d3d12_forget_pso(void)
+{
+    vio_d3d12.pso_on_list = NULL;
+}
 
 /* Registration */
 void vio_backend_d3d12_register(void);

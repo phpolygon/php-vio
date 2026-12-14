@@ -1219,7 +1219,7 @@ static void d3d12_hdr_encode(vio_d3d12_frame *frame)
         }
     }
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(l, vio_d3d12.hdr_encode_rs);
-    ID3D12GraphicsCommandList_SetPipelineState(l, vio_d3d12.hdr_encode_pso);
+    vio_d3d12_set_pso(l, vio_d3d12.hdr_encode_pso);
     ID3D12DescriptorHeap *heaps[] = { vio_d3d12.hdr_encode_heap };
     ID3D12GraphicsCommandList_SetDescriptorHeaps(l, 1, heaps);
     float pc[4] = { vio_d3d12.hdr_paper_white > 0.0f ? vio_d3d12.hdr_paper_white : 200.0f, 0.0f, 0.0f, 0.0f };
@@ -2704,6 +2704,7 @@ static void d3d12_resize(int width, int height)
         vio_d3d12_frame *frame = &vio_d3d12.frames[vio_d3d12.frame_index];
         ID3D12CommandAllocator_Reset(frame->cmd_allocator);
         ID3D12GraphicsCommandList_Reset(vio_d3d12.cmd_list, frame->cmd_allocator, NULL);
+        vio_d3d12_forget_pso();
         ID3D12GraphicsCommandList_Close(vio_d3d12.cmd_list);
     }
 
@@ -3778,7 +3779,7 @@ static void d3d12_rearm_pso_for_target(void)
 {
     if (!d3d12_current_pipeline || !vio_d3d12.cmd_list || !vio_d3d12.in_frame) return;
     ID3D12PipelineState *pso = d3d12_pipeline_pso_for_target(d3d12_current_pipeline, vio_d3d12.current_rt_samples, vio_d3d12.current_rt_format);
-    if (pso) ID3D12GraphicsCommandList_SetPipelineState(vio_d3d12.cmd_list, pso);
+    if (pso) vio_d3d12_set_pso(vio_d3d12.cmd_list, pso);
     d3d12_apply_view_mask();
     d3d12_apply_bindless();
 }
@@ -3795,7 +3796,9 @@ static void d3d12_apply_mesh_layout(const vio_mesh_layout *ml)
     if (key == 0 && prev == 0) return;
     if (!d3d12_current_pipeline || !vio_d3d12.cmd_list || !vio_d3d12.in_frame) return;
     ID3D12PipelineState *pso = d3d12_pipeline_pso_for_target(d3d12_current_pipeline, vio_d3d12.current_rt_samples, vio_d3d12.current_rt_format);
-    if (pso) ID3D12GraphicsCommandList_SetPipelineState(vio_d3d12.cmd_list, pso);
+    /* Usually the state the list already has: setting it again cost 56-78 ns a draw. */
+    if (pso && (pso != vio_d3d12.pso_on_list || vio_d3d12.pso_list != vio_d3d12.cmd_list))
+        vio_d3d12_set_pso(vio_d3d12.cmd_list, pso);
 }
 
 static void d3d12_bind_pipeline(void *pipeline_ptr)
@@ -3807,7 +3810,7 @@ static void d3d12_bind_pipeline(void *pipeline_ptr)
     /* A bundle inherits the shading rate and cannot set the view mask; a
      * pipeline that needs either (or sampler feedback) is replayed instead. */
     if (d3d12_brec && (p->view_count > 1 || p->writes_shading_rate || p->uses_feedback || p->is_mesh)) d3d12_brec_fail();
-    ID3D12GraphicsCommandList_SetPipelineState(vio_d3d12.cmd_list,
+    vio_d3d12_set_pso(vio_d3d12.cmd_list,
         d3d12_pipeline_pso_for_target(p, vio_d3d12.current_rt_samples, vio_d3d12.current_rt_format));
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(vio_d3d12.cmd_list,
                                                         d3d12_graphics_root_signature());
@@ -6745,7 +6748,7 @@ static int d3d12_generate_mips_gpu(ID3D12Resource *res, int slices, int levels, 
     ID3D12DescriptorHeap *heaps[] = { vio_d3d12.mipgen_heap.heap };
     ID3D12GraphicsCommandList_SetDescriptorHeaps(list, 1, heaps);
     ID3D12GraphicsCommandList_SetComputeRootSignature(list, vio_d3d12.mipgen_rs);
-    ID3D12GraphicsCommandList_SetPipelineState(list, vio_d3d12.mipgen_pso);
+    vio_d3d12_set_pso(list, vio_d3d12.mipgen_pso);
     int lw = w, lh = h;
     for (int l = 0; l < levels - 1; l++) {
         lw = lw > 1 ? lw / 2 : 1;
@@ -6971,7 +6974,7 @@ static int d3d12_resolve_depth_msaa(vio_render_target_object *rt)
     ID3D12DescriptorHeap *heaps[] = { vio_d3d12.mipgen_heap.heap };
     ID3D12GraphicsCommandList_SetDescriptorHeaps(list, 1, heaps);
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, vio_d3d12.dmip_rs);
-    ID3D12GraphicsCommandList_SetPipelineState(list, vio_d3d12.dmip_resolve_pso);
+    vio_d3d12_set_pso(list, vio_d3d12.dmip_resolve_pso);
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D12GraphicsCommandList_OMSetRenderTargets(list, 0, NULL, FALSE, &dsv);
     D3D12_VIEWPORT vp = { 0.0f, 0.0f, (float)rt->width, (float)rt->height, 0.0f, 1.0f };
@@ -7026,7 +7029,7 @@ static int d3d12_generate_depth_mips(vio_render_target_object *rt)
     ID3D12DescriptorHeap *heaps[] = { vio_d3d12.mipgen_heap.heap };
     ID3D12GraphicsCommandList_SetDescriptorHeaps(list, 1, heaps);
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, vio_d3d12.dmip_rs);
-    ID3D12GraphicsCommandList_SetPipelineState(list, vio_d3d12.dmip_pso);
+    vio_d3d12_set_pso(list, vio_d3d12.dmip_pso);
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     for (int l = 1; l < levels; l++) {
         int sw = rt->width >> (l - 1), sh = rt->height >> (l - 1), dw = rt->width >> l, dh = rt->height >> l;
@@ -7832,6 +7835,7 @@ static void d3d12_begin_frame(void)
     /* Reset command allocator and command list */
     ID3D12CommandAllocator_Reset(frame->cmd_allocator);
     ID3D12GraphicsCommandList_Reset(vio_d3d12.cmd_list, frame->cmd_allocator, NULL);
+    vio_d3d12_forget_pso();
     if (vio_d3d12.shading_rate != VIO_SHADING_RATE_1X1 || vio_d3d12.vrs_image_active) d3d12_apply_shading_rate();   /* VRS is list state */
     vio_d3d12.ts_marks[vio_d3d12.frame_index].count = 0;
     if (vio_d3d12.ts_heap) {
@@ -8859,10 +8863,11 @@ static void d3d12_compute_bind_image(void *pipeline_ptr, void *tex_obj, int slot
  * pipeline the caller has bound (d3d12_bind_pipeline_state caches it). */
 static void d3d12_restore_graphics_state_after_compute(void)
 {
+    vio_d3d12_forget_pso();   /* also after a foreign provider (upscaler) */
     vio_d3d12_bind_graphics_heaps(vio_d3d12.cmd_list);   /* also drops the cached root tables */
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(vio_d3d12.cmd_list, d3d12_graphics_root_signature());
     if (d3d12_current_pipeline && d3d12_current_pipeline->pso) {
-        ID3D12GraphicsCommandList_SetPipelineState(vio_d3d12.cmd_list,
+        vio_d3d12_set_pso(vio_d3d12.cmd_list,
             d3d12_pipeline_pso_for_target(d3d12_current_pipeline, vio_d3d12.current_rt_samples, vio_d3d12.current_rt_format));
         ID3D12GraphicsCommandList_IASetPrimitiveTopology(vio_d3d12.cmd_list, d3d12_current_pipeline->topology);
         ID3D12GraphicsCommandList_OMSetStencilRef(vio_d3d12.cmd_list, d3d12_current_pipeline->stencil_ref);
@@ -8899,6 +8904,7 @@ static void d3d12_reopen_frame_list(void)
     vio_d3d12_frame *frame = &vio_d3d12.frames[vio_d3d12.frame_index];
     ID3D12CommandAllocator_Reset(frame->cmd_allocator);
     ID3D12GraphicsCommandList_Reset(vio_d3d12.cmd_list, frame->cmd_allocator, NULL);
+    vio_d3d12_forget_pso();
     if (vio_d3d12.shading_rate != VIO_SHADING_RATE_1X1 || vio_d3d12.vrs_image_active) d3d12_apply_shading_rate();   /* VRS is list state */
     if (vio_d3d12.current_has_rtv) {
         int n = vio_d3d12.current_rtv_count > 0 ? vio_d3d12.current_rtv_count : 1;
@@ -9385,7 +9391,7 @@ static void d3d12_dispatch_compute(vio_compute_cmd *cmd)
     }
 
     ID3D12GraphicsCommandList_SetComputeRootSignature(list, cp->root_signature);
-    ID3D12GraphicsCommandList_SetPipelineState(list, cp->pso);
+    vio_d3d12_set_pso(list, cp->pso);
     if (cp->uses_accel && d3d12_bound_as && d3d12_bound_as->tlas)
         ID3D12GraphicsCommandList_SetComputeRootShaderResourceView(list, 3, ID3D12Resource_GetGPUVirtualAddress(d3d12_bound_as->tlas));
     ID3D12DescriptorHeap *heaps[] = { vio_d3d12.compute_heap.heap };
@@ -9926,6 +9932,7 @@ static int d3d12_trace_rays(void *ptr, const vio_rt_buffer_binding *buffers, int
                                                                    ID3D12Resource_GetGPUVirtualAddress(buf->resource));
     }
     ID3D12GraphicsCommandList4_SetPipelineState1(list4, p->state);
+    vio_d3d12_forget_pso();
     D3D12_GPU_VIRTUAL_ADDRESS t = ID3D12Resource_GetGPUVirtualAddress(p->table);
     D3D12_DISPATCH_RAYS_DESC dr;
     memset(&dr, 0, sizeof(dr));
@@ -10243,6 +10250,7 @@ static void d3d12_dispatch_graph(void *ptr, const void *records, int count)
         sp.WorkGraph.BackingMemory.SizeInBytes = g->backing_size;
     }
     ID3D12GraphicsCommandList10_SetProgram(list10, &sp);
+    vio_d3d12_forget_pso();
     g->initialized = 1;
 
     /* The records are copied into the command list at record time. */
@@ -10799,7 +10807,7 @@ static void d3d12_push_cbuffers(const void *vs_data, int vs_size, const void *fs
     if (!d3d12_mesh_bound() || !vio_d3d12.mesh_root_signature) return;
     vio_d3d12_pipeline *p = d3d12_current_pipeline;
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(vio_d3d12.cmd_list, vio_d3d12.mesh_root_signature);
-    ID3D12GraphicsCommandList_SetPipelineState(vio_d3d12.cmd_list,
+    vio_d3d12_set_pso(vio_d3d12.cmd_list,
         d3d12_pipeline_pso_for_target(p, vio_d3d12.current_rt_samples, vio_d3d12.current_rt_format));
     ID3D12GraphicsCommandList_OMSetStencilRef(vio_d3d12.cmd_list, p->stencil_ref);
     vio_d3d12_bind_graphics_heaps(vio_d3d12.cmd_list);
@@ -11474,6 +11482,7 @@ static void d3d12_bundle_graves_collect(int force)
 static void d3d12_bundle_stop(void)
 {
     vio_d3d12.cmd_list              = d3d12_brec_saved.cmd_list;
+    vio_d3d12_forget_pso();
     vio_d3d12.cbuffer_heap          = d3d12_brec_saved.cb_heap;
     vio_d3d12.cbuffer_heap_mapped   = d3d12_brec_saved.cb_mapped;
     vio_d3d12.cbuffer_heap_gpu      = d3d12_brec_saved.cb_gpu;
@@ -11543,6 +11552,7 @@ static void *d3d12_begin_bundle(void)
     d3d12_brec_saved.srv_capacity = vio_d3d12.srv_frame_capacity;
     d3d12_brec_saved.pipe         = d3d12_current_pipeline;
     vio_d3d12.cmd_list              = b->list;
+    vio_d3d12_forget_pso();
     vio_d3d12.cbuffer_heap          = b->cb;
     vio_d3d12.cbuffer_heap_mapped   = b->cb_mapped;
     vio_d3d12.cbuffer_heap_gpu      = b->cb_gpu;
@@ -11594,6 +11604,7 @@ static int d3d12_draw_bundle(void *bundle)
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(vio_d3d12.cmd_list, vio_d3d12.root_signature);
     vio_d3d12_bind_graphics_heaps(vio_d3d12.cmd_list);
     ID3D12GraphicsCommandList_ExecuteBundle(vio_d3d12.cmd_list, b->list);
+    vio_d3d12_forget_pso();
     /* the bundle's PSO, topology and root arguments stay on the list */
     if (d3d12_current_pipeline) d3d12_bind_pipeline(d3d12_current_pipeline);
     vio_d3d12.srv_table_bound = 0;
