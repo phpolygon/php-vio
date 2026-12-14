@@ -1,3 +1,15 @@
+## [2.51.1](https://github.com/phpolygon/php-vio/compare/v2.51.0...v2.51.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **static:** keep stb_image private to vio ([d833cf5](https://github.com/phpolygon/php-vio/commit/d833cf58ec94c940a842cdc0de0371b7514af66c))
+
+
+### Performance Improvements
+
+* **build:** optimise the Windows DLL across translation units ([0955b9c](https://github.com/phpolygon/php-vio/commit/0955b9c1bae5803ccd81f958974ab8e000192b95))
+
 # [2.51.0](https://github.com/phpolygon/php-vio/compare/v2.50.4...v2.51.0) (2026-12-14)
 
 
