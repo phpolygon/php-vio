@@ -93,8 +93,10 @@ pie install phpolygon/php-vio
 Download platform-specific binaries from the [Releases](https://github.com/phpolygon/php-vio/releases) page. Available for:
 
 - Linux x86_64 / ARM64
-- macOS x86_64 (Intel) / ARM64 (Apple Silicon)
+- macOS ARM64 (Apple Silicon)
 - Windows x64
+
+There is no prebuilt binary for Intel Macs and CI does not build for them; building from source is untested there.
 
 ### From Source (macOS)
 
