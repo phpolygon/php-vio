@@ -75,8 +75,6 @@ function run_backend(string $name): string {
         $draw($a, 5); $want[5] = RED;
 
         if ($compute) vio_compute_dispatch($ctx, $cp, 1, 1, 1, ['async' => true]);
-        /* OpenGL does not restore the graphics program after a dispatch (older than this test) */
-        if ($name === 'opengl') vio_bind_pipeline($ctx, $p);
         $draw($a, 6); $want[6] = RED;
 
         vio_draw_bundle($ctx, $bundle); $want[7] = BLUE;
