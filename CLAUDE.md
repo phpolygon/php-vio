@@ -1643,8 +1643,8 @@ Auf dem M5 (macOS 27, Metal 4) ist das Maximum 4.1, alle Caps 1. Die lokale Suit
 und 2.0 für Metal grün (Tests 150/151 fahren jede Stufe). Neue Metal-Features hängen ihr Flag an eine Cap,
 nicht an `@available` im Feature-Code.
 
-**Mac1-only-GPUs** (das „Apple Paravirtual device“ in macOS-VMs, so der CI-Job `macos-x86_64` auf
-`macos-15-intel`): keine Mac2-/Apple-Familie, die Metal-Validierung bricht dort bei Swizzle,
+**Mac1-only-GPUs** (das „Apple Paravirtual device“ in macOS-VMs, etwa auf den Intel-macOS-Runnern
+von GitHub): keine Mac2-/Apple-Familie, die Metal-Validierung bricht dort bei Swizzle,
 attachment-losen Passes und `2DMultisampleArray` mit einer Assertion ab. Die Caps darüber wählen dann
 einen Ersatzweg statt ein Feature abzuschalten. `VIO_METAL_GPU_FAMILY=mac1` (gelesen bei
 `vio_create`) behandelt jedes Device als Mac1-only – so laufen die Ersatzwege auf jedem Mac
@@ -1861,17 +1861,14 @@ festgehalten (deutsch, phasiert, mit Audit-Gate-/Test-Kontrakt). Bestehende:
 ### Verifikation / CI
 
 - `.github/workflows/build.yml` — Tri-Platform Build+Test+Package (Linux
-  x86_64/arm64, macOS x86_64/arm64, Windows x64; PHP 8.5). Linux/macOS fahren die volle
+  x86_64/arm64, macOS arm64, Windows x64; PHP 8.5). Linux/macOS fahren die volle
   Test-Suite; Linux headless via **Xvfb + Mesa-Software-GL** (`LIBGL_ALWAYS_SOFTWARE=1`);
   Windows testet die D3D-Backends auf **WARP** – einmal auf dem System-WARP (SM 6.2, Untergrenze) und
   einmal die ganze Suite auf **NuGet-WARP 1.0.23 + Agility SDK 1.621.0 + DXC 1.10** (SM 6.10, FL 12.2, DXR 1.2, `VIO_REQUIRE_SM610=1`)
   mit `VIO_REQUIRE_*=d3d12` für alles, was dort gemeldet wird (Subgroups … Work Graphs, Long Vectors, SER, OMM).
-- **macOS x86_64 (`macos-15-intel`)**: Homebrew hat für Intel-macOS keine Bottles mehr (Tier 3) – `php`, ffmpeg & Co.
-  samt Abhängigkeiten wurden je Lauf aus dem Quelltext gebaut (~3,5 h). Der Job sichert deshalb die selbst gebauten Kegs
-  (`Cellar/<name>/<version>`, die das Runner-Image nicht mitbringt, plus ihre `opt`-Links) als `actions/cache`
-  (`brew-kegs-macos-15-intel-v1-<hash der Keg-Liste>`), spielt sie vor `brew install` zurück und linkt sie; brew baut dann
-  nur, was seither eine neuere Version hat. Caches eines PRs gelten nur für diesen PR, die von `main` für alle – nach
-  einem Formel-Update ist der erste Lauf auf `main` der langsame. Cache verwerfen: `v1` im Schlüssel hochzählen.
+- **Kein macOS x86_64** (seit 2026-12): der Job auf `macos-15-intel` ist entfernt, es gibt kein Intel-Mac-Binary mehr
+  (Homebrew hat für Intel keine Bottles, der Lauf dauerte bis zu 3,5 h). Die Mac1-only-Ersatzwege bleiben im Code und
+  laufen über `VIO_METAL_GPU_FAMILY=mac1` (Test 291).
 - `.github/workflows/release.yml` — semantic-release auf `main`: ruft build.yml als
   Gate, taggt, schreibt CHANGELOG.md, triggert den Release-Build der Binaries.
 - `configure.ac` erlaubt einen PHP-freien Autotools-Durchlauf, um die „kompiliert ohne
