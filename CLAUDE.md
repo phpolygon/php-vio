@@ -5,7 +5,7 @@
 Eine PHP C-Extension die GPU-Rendering (OpenGL 3.0–4.6, Vulkan, Metal, Direct3D 11/12),
 Audio, Video-Recording, Streaming und Input in PHP verfügbar macht. Basis-Infrastruktur
 für die PHPolygon Game Engine. Aktuell **v2.30.0**, 280 PHP-Funktionen, 21 Zend-Klassen,
-6 Backends, 333 PHPT-Tests. Releases laufen über semantic-release
+6 Backends, 334 PHPT-Tests. Releases laufen über semantic-release
 (`.github/workflows/release.yml`, Conventional Commits → `CHANGELOG.md`).
 
 ## Grenze zu PHPolygon – die Engine ist die Quelle der Wahrheit
@@ -139,7 +139,7 @@ SHADING_RATE_PRIMITIVE,SHADING_RATE_IMAGE,BINDLESS,MESH_SHADER,RAY_QUERY,RAYTRAC
 mit `-d vio.debug=1` (D3D12-Debug-Layer, Vulkan-Validation): mehrere Befunde zeigten sich nur dort. Die
 Vulkan-Synchronisations-Validierung ist im Layer standardmäßig aus: `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true` setzen.
 
-333 PHPT-Tests, nach Themen in Unterordnern (`run-tests.php` rekursiert; nächste freie Nummer: 331):
+334 PHPT-Tests, nach Themen in Unterordnern (`run-tests.php` rekursiert; nächste freie Nummer: 332):
 
 | Ordner | Inhalt |
 |---|---|
@@ -165,6 +165,7 @@ Vulkan-Synchronisations-Validierung ist im Layer standardmäßig aus: `VK_KHRONO
 | `tests/window/296` | Cookies am Custom Scheme: vios Cookie-Speicher je Webview (WKWebView speichert dort keine), Set-Cookie → Cookie bei `fetch` und Navigation, `document.cookie` zeigt nicht-HttpOnly-Cookies (XSRF-TOKEN), eine Zuweisung aus JS erreicht PHP, abgelaufene sind weg, `localStorage` überlebt eine Navigation. |
 | `tests/window/297` | Webview neben GPU-Inhalt im selben Fenster: Frames laufen weiter (`vio_read_pixels` exakt, liest nur die Swapchain), die Webview füllt den Client-Bereich und folgt `vio_set_window_size`, `'bounds'` / `vio_webview_bounds` platzieren sie (die Seite misst ihren Viewport), `transparent`. |
 | `tests/window/298` | Weiterleitungen am Custom Scheme (Engines folgen dort keiner): `fetch` folgt 302/303 als GET und 307 mit Methode und Body, eine Schleife endet nach 20 mit Netzwerkfehler, ein `Location` auf ein anderes Scheme wird nicht verfolgt; ein weitergeleiteter Form-POST zeigt die Zielseite (`location.href`, GET), ein Cookie der Weiterleitung kommt am Ziel an. |
+| `tests/input/331` | Win32-Plattform: AltGr kommt als künstliches Strg links plus Alt rechts. Wird der Druck oder eine Tastenwiederholung des künstlichen Strg gelesen, bevor das Alt rechts in der Warteschlange liegt, rutscht es durch den Filter, sein Loslassen wird aber weiter gefiltert: Strg blieb gedrückt und Spiele verwarfen jedes getippte Zeichen als Tastenkürzel. Jetzt löst das Loslassen von AltGr ein Strg links, das nicht wirklich gedrückt ist. Echte Fensternachrichten per `PostMessageW` im Kindprozess; ein echtes Strg links bleibt unverändert. |
 | `tests/input/274` | Cocoa: `ApplePressAndHoldEnabled` ist für den Prozess ausdrücklich aus (über `NSUserDefaults objectForKey:`, ein fehlender Schlüssel hieße „an“). Seit die Tasten durch die Eingabemethode laufen (Phase 3), hätte Halten von A, E, S, … sonst den Akzent-Wähler über dem Spiel geöffnet und die Zeichenwiederholung gestoppt. |
 | `tests/window/273` | Barrierefreiheit (DESKTOP-APP-PLAN Phase 5a, AccessKit): `vio_a11y_update` liefert, was `vio_platform_info()['accessibility']` verspricht; Vertrag überall (Rolle, Aktion, id, Bounds, doppelte ids, Typen), Verweise (Kinder, Wurzel, Fokus) gegen den Baum. macOS im eigenen Prozess über NSAccessibility (`accessibilityRole`/`Title`/`Value`, `accessibilityPerformPress`; ohne Bedienungshilfen-Freigabe), Windows über UI Automation (PowerShell `System.Windows.Automation`: Name, Control-Typ, ValuePattern, TogglePattern, Invoke), Linux in eigener D-Bus-Sitzung über AT-SPI (python3-gi `Atspi`): Namen, Rollen, Wert und `checked` der Knoten, ein Klick aus AT-SPI erreicht `vio_on_a11y_action`, ein späteres Update (neues Label) erreicht AT-SPI; `VIO_REQUIRE_A11Y=1` macht den Teil der Plattform Pflicht (CI Linux x86_64, Windows, macOS). |
 | `tests/window/272` | Unterfenster (DESKTOP-APP-PLAN Phase 4, je Plattform in eigenem Prozess): `vio_window(['parent' => $ctx\|$window, 'modal' => true])`; ein modales Fenster sperrt Tasten, Maustasten, Text und Schließ-Anfragen des Elternfensters (Loslassen kommt durch), verschachtelt je Ebene, nach dem Schließen wieder frei; ein Elternfenster schließt zuerst seine Kinder; Vertrag (`modal` ohne `parent`, falscher Typ, fremder Kontext). Per FFI: Win32 Owner + deaktiviertes Elternfenster, X11 `WM_TRANSIENT_FOR` + `_NET_WM_STATE_MODAL`, Cocoa `parentWindow`. |
