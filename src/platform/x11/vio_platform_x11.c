@@ -1180,7 +1180,10 @@ static void x11_dispatch(XEvent *ev)
         case FocusOut:
             if (w->ic) XUnsetICFocus(w->ic);
             if (w->monitor >= 0 && w->auto_iconify) XIconifyWindow(x11_dpy, w->win, x11_screen);
-            if (ev->xfocus.mode != NotifyGrab && ev->xfocus.mode != NotifyUngrab) vio_input_focus_event(w->input, 0);
+            if (ev->xfocus.mode != NotifyGrab && ev->xfocus.mode != NotifyUngrab) {
+                vio_input_focus_event(w->input, 0);
+                vio_input_release_held(w->input);
+            }
             break;
         case Expose:
             if (ev->xexpose.count == 0) vio_input_refresh_event(w->input);

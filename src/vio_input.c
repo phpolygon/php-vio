@@ -340,6 +340,17 @@ void vio_input_focus_event(vio_input_state *state, int focused)
     zval_ptr_dtor(&retval);
 }
 
+void vio_input_release_held(vio_input_state *state)
+{
+    if (!state || state->replaying) return;
+    for (int key = 0; key <= VIO_KEY_LAST; key++) {
+        if (state->keys[key]) vio_input_key_event(state, key, VIO_RELEASE, 0);
+    }
+    for (int button = 0; button <= VIO_MOUSE_LAST; button++) {
+        if (state->mouse_buttons[button]) vio_input_button_event(state, button, VIO_RELEASE);
+    }
+}
+
 void vio_input_minimize_event(vio_input_state *state, int minimized)
 {
     minimized = minimized ? 1 : 0;

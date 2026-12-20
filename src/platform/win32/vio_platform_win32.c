@@ -400,6 +400,7 @@ static LRESULT CALLBACK w32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         case WM_KILLFOCUS:
             vio_input_focus_event(w->input, 0);
+            vio_input_release_held(w32_input(w));
             break;
         case WM_PAINT:
             /* also from inside the modal move/size loop: the app can draw a frame there */

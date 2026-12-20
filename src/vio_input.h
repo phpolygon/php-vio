@@ -234,6 +234,9 @@ void vio_input_resize_event(vio_input_state *state, int width, int height);
  * the platform sets its should_close flag only then. Not recorded. */
 int  vio_input_close_request(vio_input_state *state);
 void vio_input_focus_event(vio_input_state *state, int focused);
+/* The window lost the keyboard focus: the releases of what is held go to
+ * another window, so send them now (GLFW does the same itself). */
+void vio_input_release_held(vio_input_state *state);
 void vio_input_minimize_event(vio_input_state *state, int minimized);
 void vio_input_scale_event(vio_input_state *state, float sx, float sy);
 void vio_input_refresh_event(vio_input_state *state);

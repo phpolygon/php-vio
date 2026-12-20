@@ -408,6 +408,7 @@ static void cocoa_emit_text(vio_input_state *input, NSString *chars)
     vio_cocoa_window *w = self.owner;
     if (!w) return;
     vio_input_focus_event(w->input, 0);
+    vio_input_release_held(w->input);
     if (w->monitor >= 0 && w->auto_iconify) [COCOA_WIN(w) miniaturize:nil];
 }
 - (void)windowDidMiniaturize:(NSNotification *)n { (void)n; if (self.owner) vio_input_minimize_event(self.owner->input, 1); }
