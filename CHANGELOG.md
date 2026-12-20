@@ -1,3 +1,15 @@
+# [2.52.0](https://github.com/phpolygon/php-vio/compare/v2.51.1...v2.52.0) (2026-12-20)
+
+
+### Bug Fixes
+
+* **window:** never cut the portal accept label inside a UTF-8 character ([0cb8ddd](https://github.com/phpolygon/php-vio/commit/0cb8ddd71bb73cfb6caa3f22a804ebfbcc619c2d))
+
+
+### Features
+
+* **window:** file dialog button label and themed message boxes ([62dc3b7](https://github.com/phpolygon/php-vio/commit/62dc3b724c984600235d433545e6e83a031aa500))
+
 ## [2.51.1](https://github.com/phpolygon/php-vio/compare/v2.51.0...v2.51.1) (2026-12-14)
 
 
