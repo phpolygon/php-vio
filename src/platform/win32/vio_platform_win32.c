@@ -207,6 +207,17 @@ static vio_input_state *w32_input(vio_win32_window *w)
     return (w && w->input && !w->input->replaying) ? w->input : NULL;
 }
 
+/* The press of AltGr's fake left Control is recognised by the message queued
+ * behind it. That fails when the right Alt is not queued yet (seen with
+ * auto-repeat), while the release is still recognised: Control would stay held
+ * for good. So AltGr's releases clear a left Control that is not down. */
+static void w32_release_stale_control(vio_input_state *s)
+{
+    if (s && s->keys[VIO_KEY_LEFT_CONTROL] && !(GetKeyState(VK_LCONTROL) & 0x8000)) {
+        vio_input_key_event(s, VIO_KEY_LEFT_CONTROL, VIO_RELEASE, w32_mods());
+    }
+}
+
 static void w32_key_message(vio_win32_window *w, WPARAM wp, LPARAM lp, int down)
 {
     int scancode = (HIWORD(lp) & (KF_EXTENDED | 0xff));
@@ -222,7 +233,10 @@ static void w32_key_message(vio_win32_window *w, WPARAM wp, LPARAM lp, int down)
         DWORD t = GetMessageTime();
         if (PeekMessageW(&next, NULL, 0, 0, PM_NOREMOVE)
             && (next.message == WM_KEYDOWN || next.message == WM_SYSKEYDOWN || next.message == WM_KEYUP || next.message == WM_SYSKEYUP)
-            && next.wParam == VK_MENU && (HIWORD(next.lParam) & KF_EXTENDED) && next.time == t) return;
+            && next.wParam == VK_MENU && (HIWORD(next.lParam) & KF_EXTENDED) && next.time == t) {
+            if (!down) w32_release_stale_control(w32_input(w));
+            return;
+        }
     }
     int action = down ? ((lp & 0x40000000) ? VIO_REPEAT : VIO_PRESS) : VIO_RELEASE;
     vio_input_state *s = w32_input(w);
@@ -233,6 +247,7 @@ static void w32_key_message(vio_win32_window *w, WPARAM wp, LPARAM lp, int down)
         vio_input_key_event(s, VIO_KEY_RIGHT_SHIFT, VIO_RELEASE, w32_mods());
         return;
     }
+    if (!down && key == VIO_KEY_RIGHT_ALT) w32_release_stale_control(s);
     if (wp == VK_SNAPSHOT && !down) {
         /* PrintScreen sends no key-down: report the press with the release */
         vio_input_key_event(s, key, VIO_PRESS, w32_mods());
@@ -385,6 +400,7 @@ static LRESULT CALLBACK w32_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         case WM_KILLFOCUS:
             vio_input_focus_event(w->input, 0);
+            vio_input_release_held(w32_input(w));
             break;
         case WM_PAINT:
             /* also from inside the modal move/size loop: the app can draw a frame there */

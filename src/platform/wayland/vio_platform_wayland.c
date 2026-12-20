@@ -637,7 +637,10 @@ static void wl_keyboard_leave(void *data, struct wl_keyboard *k, uint32_t serial
     vio_wl_window *w = wl.keyboard_focus;
     wl.keyboard_focus = NULL;
     wl.repeat_key = 0;
-    if (w) vio_input_focus_event(w->input, 0);
+    if (w) {
+        vio_input_focus_event(w->input, 0);
+        vio_input_release_held(w->input);
+    }
     if (w && w->monitor >= 0 && w->auto_iconify) xdg_toplevel_set_minimized(w->toplevel);
 }
 
