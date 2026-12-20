@@ -348,6 +348,18 @@ int vio_linux_file_dialog(const vio_file_dialog_desc *d, char ***out_paths, int 
     db.append_basic(&it, DB_TYPE_STRING, &title);
     db.open_container(&it, DB_TYPE_ARRAY, "{sv}", &dict);
     db_dict_entry(&dict, "handle_token", DB_TYPE_STRING, "s", &tok);
+    /* the portal reads '_' as a mnemonic marker; the label is literal text */
+    char accept[512];
+    if (d->button_label) {
+        size_t n = 0;
+        for (const char *in = d->button_label; *in && n + 3 < sizeof(accept); in++) {
+            if (*in == '_') accept[n++] = '_';
+            accept[n++] = *in;
+        }
+        accept[n] = '\0';
+        const char *label = accept;
+        db_dict_entry(&dict, "accept_label", DB_TYPE_STRING, "s", &label);
+    }
     if (d->multiple) db_dict_entry(&dict, "multiple", DB_TYPE_BOOLEAN, "b", &yes);
     if (d->mode == VIO_PLATFORM_DIALOG_FOLDER) db_dict_entry(&dict, "directory", DB_TYPE_BOOLEAN, "b", &yes);
     if (d->filter_count > 0 && d->mode != VIO_PLATFORM_DIALOG_FOLDER) db_append_filters(&dict, d);

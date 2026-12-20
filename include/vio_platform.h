@@ -92,6 +92,7 @@ typedef struct _vio_file_dialog_desc {
     int                      multiple;
     const char              *title;          /* NULL: the platform's */
     const char              *default_path;   /* NULL, a folder, or (save) a file */
+    const char              *button_label;   /* accept button, literal text; NULL: the platform's */
     const vio_dialog_filter *filters;
     int                      filter_count;
 } vio_file_dialog_desc;

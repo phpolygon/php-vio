@@ -17593,6 +17593,8 @@ ZEND_FUNCTION(vio_platform_info)
     add_assoc_bool(return_value, "reveal_file", p->reveal_file != NULL);
     add_assoc_bool(return_value, "file_drop", p->accepts_drops != 0);
     add_assoc_bool(return_value, "file_dialog", vio_plat_can((const void *)p->file_dialog, VIO_PLATFORM_FEATURE_FILE_DIALOG));
+    /* every platform with a file dialog can label its accept button */
+    add_assoc_bool(return_value, "file_dialog_button_label", vio_plat_can((const void *)p->file_dialog, VIO_PLATFORM_FEATURE_FILE_DIALOG));
     add_assoc_bool(return_value, "message_box", p->message_box != NULL);
     add_assoc_bool(return_value, "menu_bar", p->set_menu_bar != NULL);
     add_assoc_bool(return_value, "popup_menu", p->popup_menu != NULL);
@@ -17822,7 +17824,9 @@ ZEND_FUNCTION(vio_file_dialog)
         zend_argument_value_error(2, "option 'multiple' does not go with mode 'save'");
         RETURN_THROWS();
     }
-    if (vio_opt_string(opts, "title", 2, &d.title) < 0 || vio_opt_string(opts, "default_path", 2, &d.default_path) < 0) RETURN_THROWS();
+    if (vio_opt_string(opts, "title", 2, &d.title) < 0 || vio_opt_string(opts, "default_path", 2, &d.default_path) < 0
+        || vio_opt_string(opts, "button_label", 2, &d.button_label) < 0) RETURN_THROWS();
+    if (d.button_label && !*d.button_label) d.button_label = NULL;
 
     /* filters: list of ['name' => string, 'extensions' => list<string>] */
     vio_dialog_filter filters[32];

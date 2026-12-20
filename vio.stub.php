@@ -91,7 +91,7 @@ function vio_poll_events(VioContext $context): void {}
  * What the active window platform can do (DESKTOP-APP-PLAN):
  * ['name' => 'cocoa', 'wait_events' => bool, 'cursor_shapes', 'custom_cursor',
  *  'window_icon', 'size_limits', 'aspect_ratio', 'floating', 'opacity',
- *  'open_url', 'reveal_file', 'file_drop', 'file_dialog', 'message_box',
+ *  'open_url', 'reveal_file', 'file_drop', 'file_dialog', 'file_dialog_button_label', 'message_box',
  *  'menu_bar', 'popup_menu', 'notifications', 'progress', 'tray', 'ime_preedit',
  *  'window_parent', 'accessibility', 'webview']. A false entry makes the matching call
  * return false without a warning ('notifications', 'progress', 'tray' and 'file_dialog' can
@@ -172,14 +172,15 @@ function vio_reveal_file(string $path): bool {}
  * ['file_dialog']; Linux needs the FileChooser portal on the session bus).
  *
  * Options: 'mode' => 'open' (default) | 'save' | 'folder', 'multiple' => bool
- * (default false; open/folder), 'title' => string, 'default_path' => a folder or (save) a
+ * (default false; open/folder), 'title' => string, 'button_label' => string (the accept button, literal text;
+ * empty or absent: the system's own; vio_platform_info()['file_dialog_button_label']), 'default_path' => a folder or (save) a
  * file, 'filters' => [['name' => 'Images', 'extensions' => ['png', 'jpg']], ...]
  * (at most 32 filters, at most 256 extensions in all; each filter needs a string 'name' and a non-empty
  * list of bare extensions without dot, '*', '?', ';', ',', slash or space). Unknown keys are ignored; bad values
  * throw a ValueError (unknown 'mode', 'multiple' with 'save', non-string or NUL-containing 'title' /
- * 'default_path', malformed 'filters').
+ * 'button_label' / 'default_path', malformed 'filters').
  *
- * @param array{mode?: string, multiple?: bool, title?: string, default_path?: string,
+ * @param array{mode?: string, multiple?: bool, title?: string, button_label?: string, default_path?: string,
  *              filters?: list<array{name: string, extensions: list<string>}>} $options
  * @return list<string>|null|false
  */
