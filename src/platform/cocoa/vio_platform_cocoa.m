@@ -1116,6 +1116,7 @@ static int cocoa_file_dialog(vio_window_handle h, const vio_file_dialog_desc *d,
             panel = open;
         }
         if (d->title) { panel.title = cocoa_str(d->title); panel.message = cocoa_str(d->title); }
+        if (d->button_label) panel.prompt = cocoa_str(d->button_label);
         if (d->filter_count > 0 && d->mode != VIO_PLATFORM_DIALOG_FOLDER) {
             NSMutableArray<NSString *> *types = [NSMutableArray array];
             for (int i = 0; i < d->filter_count; i++)

@@ -21,6 +21,8 @@ $out[] = 'refused ' . implode(' ', [
     $err(fn() => vio_file_dialog($ctx, ['filters' => [['name' => 'x']]])),
     $err(fn() => vio_file_dialog($ctx, ['filters' => [['name' => 'x', 'extensions' => ['p;ng']]]])),
     $err(fn() => vio_file_dialog($ctx, ['mode' => 'save', 'multiple' => true])),
+    $err(fn() => vio_file_dialog($ctx, ['button_label' => "a\0b"])),
+    $err(fn() => vio_file_dialog($ctx, ['button_label' => 5])),
     $err(fn() => vio_message_box($ctx, 'T', 'M', ['buttons' => []])),
     $err(fn() => vio_message_box($ctx, 'T', 'M', ['buttons' => ['a', 'b', 'c', 'd']])),
     $err(fn() => vio_message_box($ctx, 'T', 'M', ['kind' => 'loud'])),
@@ -84,7 +86,7 @@ $save = $dir . DIRECTORY_SEPARATOR . 'saved file.txt';
 $bad = [];
 foreach ($results as $platform => $line) {
     $has = in_array($platform, ['win32', 'cocoa'], true);
-    $want = 'caps ' . json_encode([$has, $has]) . ' | refused ValueError ValueError ValueError ValueError ValueError ValueError ValueError | run ';
+    $want = 'caps ' . json_encode([$has, $has]) . ' | refused ValueError ValueError ValueError ValueError ValueError ValueError ValueError ValueError ValueError | run ';
     $r = str_starts_with($line, $want) ? json_decode(substr($line, strlen($want)), true) : null;
     $wantRun = $has
         ? ['open cancel' => [null, true], 'folder cancel' => [null, true], 'save accept' => [[$save], true],

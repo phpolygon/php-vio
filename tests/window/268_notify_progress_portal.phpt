@@ -39,7 +39,7 @@ if ($p === 'cocoa' && extension_loaded('ffi')) {
         'notify' => [vio_notify('Hello', 'Body äö', ['id' => 'job']), vio_notify('Hello', 'Again', ['id' => 'job']), vio_notify('Other')],
         'progress' => [vio_set_progress($ctx, 0.25), vio_set_progress($ctx, null)],
         'open' => vio_file_dialog($ctx, ['title' => 'Pick', 'multiple' => true, 'filters' => [['name' => 'Images', 'extensions' => ['png', 'jpg']]]]),
-        'save' => vio_file_dialog($ctx, ['mode' => 'save', 'default_path' => "$tmp/new name.txt"]),
+        'save' => vio_file_dialog($ctx, ['mode' => 'save', 'default_path' => "$tmp/new name.txt", 'button_label' => 'Ex_port']),
         'cancel' => vio_file_dialog($ctx, ['title' => 'cancel']),
     ];
     $os = json_encode($r, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
@@ -86,7 +86,8 @@ class Portal(dbus.service.Object):
     def SaveFile(self, parent, title, opts, sender=None):
         folder = bytes(opts.get('current_folder', b'')).rstrip(b'\0').decode()
         name = str(opts.get('current_name', ''))
-        log.write('save %s name=%s\n' % (title, name))
+        accept = str(opts.get('accept_label', ''))
+        log.write('save %s name=%s accept=%s\n' % (title, name, accept))
         return self.respond(sender, opts, 0, ['file://' + folder.replace(' ', '%20') + '/' + name.replace(' ', '%20')])
 def launcher(uri, props):
     log.write('progress %s %.2f %s\n' % (uri, float(props.get('progress', -1)), bool(props.get('progress-visible', False))))
@@ -156,7 +157,7 @@ if ($dbusResult !== 'n/a') {
     $wantLog = [
         'notify org.example.Vio 0 Hello Body äö -> 1', 'notify org.example.Vio 1 Hello Again -> 1', 'notify org.example.Vio 0 Other  -> 3',
         'progress application://org.example.Vio.desktop 0.25 True', 'progress application://org.example.Vio.desktop 0.00 False',
-        "open Pick multiple=True filters=[('Images', [(0, '*.png'), (0, '*.jpg')])]", 'save Save name=new name.txt', 'open cancel multiple=False filters=[]',
+        "open Pick multiple=True filters=[('Images', [(0, '*.png'), (0, '*.jpg')])]", 'save Save name=new name.txt accept=Ex__port', 'open cancel multiple=False filters=[]',
     ];
     if ($d['child'] !== $wantChild || $d['log'] !== $wantLog) $bad[] = "dbus: $dbusResult";
 }

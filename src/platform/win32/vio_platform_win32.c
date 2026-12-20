@@ -1277,6 +1277,18 @@ static void w32_test_trace(const char *what, const void *a, const void *b)
     if (on) { fprintf(stderr, "[vio dialog hook] %s tick=%d %p %p\n", what, w32_test_ticks, a, b); fflush(stderr); }
 }
 
+/* The accept button's text, so a test can see that 'button_label' arrived. */
+static void w32_test_trace_ok_button(HWND dlg)
+{
+    WCHAR text[128];
+    char utf8[512];
+    HWND ok = dlg ? GetDlgItem(dlg, IDOK) : NULL;
+    if (!ok || !getenv("VIO_TEST_DIALOG_TRACE") || !GetWindowTextW(ok, text, 128)) return;
+    if (WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, sizeof(utf8), NULL, NULL) <= 0) return;
+    fprintf(stderr, "[vio dialog hook] file dialog ok button \"%s\"\n", utf8);
+    fflush(stderr);
+}
+
 static VOID CALLBACK w32_test_timer_proc(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
 {
     (void)hwnd; (void)msg; (void)id; (void)time;
@@ -1289,6 +1301,7 @@ static VOID CALLBACK w32_test_timer_proc(HWND hwnd, UINT msg, UINT_PTR id, DWORD
             ow->lpVtbl->Release(ow);
         }
         if (!dlg) EnumThreadWindows(GetCurrentThreadId(), w32_find_dialog, (LPARAM)&dlg);
+        w32_test_trace_ok_button(dlg);
         if (w32_test_cancel) {
             /* Close alone reported success and left the dialog open on CI: the window gets the commands too */
             HRESULT hr = w32_test_fd->lpVtbl->Close(w32_test_fd, HRESULT_FROM_WIN32(ERROR_CANCELLED));
@@ -1310,6 +1323,10 @@ static VOID CALLBACK w32_test_timer_proc(HWND hwnd, UINT msg, UINT_PTR id, DWORD
     if (!dlg) return;   /* not up yet */
     /* click the button itself (a posted WM_COMMAND left an MB_OK box open on CI); WM_CLOSE as the last resort */
     HWND btn = GetDlgItem(dlg, (int)w32_test_cmd);
+    if (btn) {
+        SIZE ideal = { 0, 0 };   /* only comctl32 v6 buttons answer BCM_GETIDEALSIZE (0x1601) */
+        w32_test_trace(SendMessageW(btn, 0x1601, 0, (LPARAM)&ideal) ? "message box themed" : "message box classic", (void *)btn, NULL);
+    }
     if (btn) PostMessageW(btn, BM_CLICK, 0, 0);
     else PostMessageW(dlg, WM_COMMAND, MAKEWPARAM(w32_test_cmd, BN_CLICKED), 0);
     if (w32_test_ticks > 3) PostMessageW(dlg, WM_CLOSE, 0, 0);
@@ -1350,6 +1367,21 @@ static char *w32_item_path(IShellItem *item)
     return u;
 }
 
+/* The button reads '&' as a mnemonic marker; the label is literal text. */
+static void w32_set_ok_label(IFileDialog *fd, const char *label)
+{
+    char *escaped = (char *)malloc(strlen(label) * 2 + 1), *out = escaped;
+    if (!escaped) return;
+    for (const char *in = label; *in; in++) {
+        if (*in == '&') *out++ = '&';
+        *out++ = *in;
+    }
+    *out = '\0';
+    WCHAR *wide = vio_shell_wide(escaped);
+    if (wide) { fd->lpVtbl->SetOkButtonLabel(fd, wide); free(wide); }
+    free(escaped);
+}
+
 static int w32_file_dialog(vio_window_handle h, const vio_file_dialog_desc *d, char ***out_paths, int *out_count)
 {
     *out_paths = NULL;
@@ -1373,6 +1405,7 @@ static int w32_file_dialog(vio_window_handle h, const vio_file_dialog_desc *d, c
     if (save) opt |= FOS_OVERWRITEPROMPT;
     fd->lpVtbl->SetOptions(fd, opt);
     if (d->title && (title = vio_shell_wide(d->title))) fd->lpVtbl->SetTitle(fd, title);
+    if (d->button_label) w32_set_ok_label(fd, d->button_label);
 
     if (d->filter_count > 0 && d->mode != VIO_PLATFORM_DIALOG_FOLDER) {
         for (int i = 0; i < d->filter_count && i < 32; i++) {
@@ -1467,8 +1500,50 @@ done:
     return ok;
 }
 
-/* MessageBoxW with its buttons relabelled from a CBT hook (TaskDialog needs
- * comctl32 v6, which php.exe's manifest does not ask for). */
+/* php.exe's manifest does not ask for comctl32 v6, so its message boxes get the
+ * classic controls. The extension asks for v6 itself: the DLL's manifest
+ * (resource 2) names the dependency and is activated around the box. A build
+ * without that resource (static) keeps whatever the executable asks for. */
+#ifdef COMPILE_DL_VIO
+#pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+#endif
+/* INVALID_HANDLE_VALUE: nothing was activated, the caller carries on unthemed. */
+static HANDLE w32_themed_enter(ULONG_PTR *cookie)
+{
+    HMODULE self = NULL;
+    WCHAR file[1024];
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCWSTR)(const void *)&w32_themed_enter, &self)) return INVALID_HANDLE_VALUE;
+    DWORD len = GetModuleFileNameW(self, file, 1024);
+    if (!len || len >= 1024) return INVALID_HANDLE_VALUE;
+    ACTCTXW ac;
+    memset(&ac, 0, sizeof(ac));
+    ac.cbSize = sizeof(ac);
+    ac.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID;
+    ac.lpSource = file;
+    ac.hModule = self;
+    ac.lpResourceName = MAKEINTRESOURCEW(2);
+    HANDLE ctx = CreateActCtxW(&ac);
+    if (ctx == INVALID_HANDLE_VALUE) return ctx;
+    if (!ActivateActCtx(ctx, cookie)) { ReleaseActCtx(ctx); return INVALID_HANDLE_VALUE; }
+    /* loaded under the context this is the v6 library; it stays, its window classes live in it */
+    static HMODULE comctl;
+    if (!comctl && (comctl = LoadLibraryW(L"comctl32.dll"))) {
+        typedef BOOL (WINAPI *init_fn)(const void *);
+        init_fn init = (init_fn)(void *)GetProcAddress(comctl, "InitCommonControlsEx");
+        const DWORD icc[2] = { sizeof(icc), 0x4000 /* ICC_STANDARD_CLASSES */ };
+        if (init) init(icc);
+    }
+    return ctx;
+}
+static void w32_themed_leave(HANDLE ctx, ULONG_PTR cookie)
+{
+    if (ctx == INVALID_HANDLE_VALUE) return;
+    DeactivateActCtx(0, cookie);
+    ReleaseActCtx(ctx);
+}
+
+/* MessageBoxW with its buttons relabelled from a CBT hook. */
 static struct { const vio_message_box_desc *d; HHOOK hook; UINT ids[3]; } w32_mb;
 static LRESULT CALLBACK w32_mb_hook(int code, WPARAM wp, LPARAM lp)
 {
@@ -1506,7 +1581,10 @@ static int w32_message_box(vio_window_handle h, const vio_message_box_desc *d)
     w32_mb.hook = SetWindowsHookExW(WH_CBT, w32_mb_hook, NULL, GetCurrentThreadId());
     int last = d->button_count - 1;
     w32_test_dialog_arm(ids[last], ids[0], ids, d->button_count);
+    ULONG_PTR cookie = 0;
+    HANDLE themed = w32_themed_enter(&cookie);
     int r = MessageBoxW(owner, text, title, type | MB_SETFOREGROUND | (owner ? 0 : MB_TASKMODAL));
+    w32_themed_leave(themed, cookie);
     w32_test_dialog_disarm();
     if (w32_mb.hook) { UnhookWindowsHookEx(w32_mb.hook); w32_mb.hook = NULL; }
     free(title);
