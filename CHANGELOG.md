@@ -1,3 +1,11 @@
+## [2.52.1](https://github.com/phpolygon/php-vio/compare/v2.52.0...v2.52.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **input:** release held keys and buttons when a native window loses focus ([36b9224](https://github.com/phpolygon/php-vio/commit/36b92241a3b28e8bed8e6384ea9e34d8aa9af2e1))
+* **win32:** never leave AltGr's fake left Control held ([b99cbb2](https://github.com/phpolygon/php-vio/commit/b99cbb2065ee398432bddff7a1e8dd6cb3516f1b))
+
 # [2.52.0](https://github.com/phpolygon/php-vio/compare/v2.51.1...v2.52.0) (2026-12-20)
 
 
