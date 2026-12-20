@@ -120,7 +120,7 @@ jobs:
           export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 VIO_REQUIRE_WEBVIEW=1
           # AccessKit is built in: test 273 must reach AT-SPI, not skip
           export VIO_REQUIRE_A11Y=1
-          xvfb-run -a php -n run-tests.php -q --show-diff tests/
+          xvfb-run -a php -n run-tests.php -q -j$(nproc) --show-diff tests/
 
       - name: Run tests (Wayland, headless weston + Mesa software GL)
         run: |
@@ -143,10 +143,10 @@ jobs:
           export WAYLAND_DISPLAY=wayland-vio
           unset DISPLAY
           php -n -d extension_dir=$PWD/modules -d extension=vio.so -r 'echo "platform: ", vio_platform(), "\n";'
-          php -n run-tests.php -q --show-diff tests/
+          php -n run-tests.php -q -j$(nproc) --show-diff tests/
           # Vulkan on Wayland (lavapipe through VK_KHR_wayland_surface)
           VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -1) \
-            php -n run-tests.php -q --show-diff tests/window/215_wayland_platform.phpt
+            php -n run-tests.php -q -j$(nproc) --show-diff tests/window/215_wayland_platform.phpt
 
       - name: Run required-feature tests (lavapipe Vulkan)
         run: |
@@ -192,7 +192,7 @@ jobs:
           export VIO_REQUIRE_MESH_SHADER=vulkan
           # lavapipe reports rayQuery = true (BLAS/TLAS built on the CPU).
           export VIO_REQUIRE_RAY_QUERY=vulkan
-          xvfb-run -a php -n run-tests.php -q --show-diff \
+          xvfb-run -a php -n run-tests.php -q -j$(nproc) --show-diff \
             tests/render3d/149_subgroup_ops_all_backends.phpt \
             tests/render3d/152_subgroup_quad_all_backends.phpt \
             tests/render3d/153_barycentrics_all_backends.phpt \
@@ -382,7 +382,7 @@ jobs:
           # WebKitGTK (the webview, tests 292-299): Ubuntu has no WPE; its user-namespace
           # sandbox (bubblewrap) is blocked by the runner's AppArmor policy
           export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 VIO_REQUIRE_WEBVIEW=1
-          xvfb-run -a php -n run-tests.php -q --show-diff tests/
+          xvfb-run -a php -n run-tests.php -q -j$(nproc) --show-diff tests/
 
       - name: Run tests (Wayland, headless weston + Mesa software GL)
         run: |
@@ -405,10 +405,10 @@ jobs:
           export WAYLAND_DISPLAY=wayland-vio
           unset DISPLAY
           php -n -d extension_dir=$PWD/modules -d extension=vio.so -r 'echo "platform: ", vio_platform(), "\n";'
-          php -n run-tests.php -q --show-diff tests/
+          php -n run-tests.php -q -j$(nproc) --show-diff tests/
           # Vulkan on Wayland (lavapipe through VK_KHR_wayland_surface)
           VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -1) \
-            php -n run-tests.php -q --show-diff tests/window/215_wayland_platform.phpt
+            php -n run-tests.php -q -j$(nproc) --show-diff tests/window/215_wayland_platform.phpt
 
       - name: Run required-feature tests (lavapipe Vulkan)
         run: |
@@ -454,7 +454,7 @@ jobs:
           export VIO_REQUIRE_MESH_SHADER=vulkan
           # Ray query is not required here: lavapipe on aarch64 crashes in its BVH
           # build, so vio reports VIO_FEATURE_RAY_QUERY = 0 on it (x86_64 runs 163).
-          xvfb-run -a php -n run-tests.php -q --show-diff \
+          xvfb-run -a php -n run-tests.php -q -j$(nproc) --show-diff \
             tests/render3d/149_subgroup_ops_all_backends.phpt \
             tests/render3d/152_subgroup_quad_all_backends.phpt \
             tests/render3d/153_barycentrics_all_backends.phpt \
@@ -688,7 +688,7 @@ jobs:
           export NO_INTERACTION=1 REPORT_EXIT_STATUS=1
           export TEST_PHP_ARGS="-n -d extension_dir=$PWD/modules -d extension=vio.so"
           export VIO_REQUIRE_A11Y=1   # AccessKit is built in: test 273 must reach NSAccessibility
-          php -n run-tests.php -q --show-diff tests/
+          php -n run-tests.php -q -j$(sysctl -n hw.ncpu) --show-diff tests/
 
       - name: Package binary
         if: matrix.runner != 'macos-26'
@@ -929,7 +929,7 @@ jobs:
           $env:REPORT_EXIT_STATUS = "1"
           $env:TEST_PHP_ARGS = "-n -d extension_dir=$dllDir -d extension=php_vio.dll"
           $env:VIO_REQUIRE_A11Y = "1"   # AccessKit is built in: test 273 must reach UI Automation
-          php -n run-tests.php -q --show-diff tests/
+          php -n run-tests.php -q "-j$env:NUMBER_OF_PROCESSORS" --show-diff tests/
       # Run the Path B vertex-storage tests on the native Windows backends
       # (D3D11/D3D12 via WARP). Only the NTS variant: shivammathur/setup-php
       # provides an NTS php on PATH, which matches the NTS DLL's ABI. The
@@ -980,7 +980,7 @@ jobs:
           $env:NO_INTERACTION = "1"
           $env:REPORT_EXIT_STATUS = "1"
           $env:TEST_PHP_ARGS = "-n -d extension_dir=$dllDir -d extension=php_vio.dll"
-          php -n run-tests.php -q --show-diff `
+          php -n run-tests.php -q "-j$env:NUMBER_OF_PROCESSORS" --show-diff `
             tests/render3d/086_vertex_storage.phpt `
             tests/render3d/087_vertex_storage_render.phpt `
             tests/render3d/088_vertex_storage_render_native.phpt `
