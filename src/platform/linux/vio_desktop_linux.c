@@ -352,9 +352,15 @@ int vio_linux_file_dialog(const vio_file_dialog_desc *d, char ***out_paths, int 
     char accept[512];
     if (d->button_label) {
         size_t n = 0;
-        for (const char *in = d->button_label; *in && n + 3 < sizeof(accept); in++) {
+        const char *in = d->button_label;
+        for (; *in && n + 3 < sizeof(accept); in++) {
             if (*in == '_') accept[n++] = '_';
             accept[n++] = *in;
+        }
+        /* cut off inside a UTF-8 sequence: drop it whole, libdbus refuses invalid strings */
+        if (((unsigned char)*in & 0xC0) == 0x80) {
+            while (n && ((unsigned char)accept[n - 1] & 0xC0) == 0x80) n--;
+            if (n) n--;
         }
         accept[n] = '\0';
         const char *label = accept;
