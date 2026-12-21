@@ -1009,11 +1009,18 @@ static void w32_destroy_window(vio_window_handle h)
 static int  w32_should_close(vio_window_handle h) { return h ? ((vio_win32_window *)h)->should_close : 1; }
 static void w32_set_should_close(vio_window_handle h, int v) { if (h) ((vio_win32_window *)h)->should_close = v; }
 
-/* The vio window a message belongs to (its top-level ancestor of our class). */
+/* The vio window a message belongs to (its top-level ancestor of our class).
+ *
+ * The class check alone is not enough: a vio window can be re-parented (SetParent) into the window of ANOTHER
+ * process, e.g. an editor host that also uses php-vio, and then its top-level ancestor has our class but a
+ * GWLP_USERDATA that points into the other process's address space. Only windows created by this process
+ * carry a pointer we may dereference. */
 static vio_win32_window *w32_window_of(HWND hwnd)
 {
     HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : NULL;
     if (!root || (ATOM)GetClassLongPtrW(root, GCW_ATOM) != w32_class) return NULL;
+    DWORD pid = 0;
+    if (!GetWindowThreadProcessId(root, &pid) || pid != GetCurrentProcessId()) return NULL;
     return (vio_win32_window *)GetWindowLongPtrW(root, GWLP_USERDATA);
 }
 
