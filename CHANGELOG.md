@@ -1,3 +1,10 @@
+## [2.52.2](https://github.com/phpolygon/php-vio/compare/v2.52.1...v2.52.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **win32:** ignore vio windows of other processes in the message pump lookup ([b026b14](https://github.com/phpolygon/php-vio/commit/b026b14fb3c34dcd3078deef62ec11e7e00f6067))
+
 ## [2.52.1](https://github.com/phpolygon/php-vio/compare/v2.52.0...v2.52.1) (2026-12-20)
 
 
