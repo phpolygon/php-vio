@@ -1,3 +1,10 @@
+# [2.53.0](https://github.com/phpolygon/php-vio/compare/v2.52.3...v2.53.0) (2026-12-22)
+
+
+### Features
+
+* **shader-cache:** skip GLSL, HLSL and reflection translation on a warm start ([7fa15a9](https://github.com/phpolygon/php-vio/commit/7fa15a9cb63acc95855b542886bcade3c02c4954)), closes [#169](https://github.com/phpolygon/php-vio/issues/169)
+
 ## [2.52.3](https://github.com/phpolygon/php-vio/compare/v2.52.2...v2.52.3) (2026-12-22)
 
 
