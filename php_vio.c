@@ -9340,9 +9340,15 @@ ZEND_FUNCTION(vio_rounded_rect)
     if (outline) {
         /* Outline: quad ring along the rounded rect path (GL_LINE_LOOP is 1px max on macOS) */
         float lw = line_width;
-        float r_inner = fr - lw * 0.5f;
-        float r_outer = fr + lw * 0.5f;
-        if (r_inner < 0) r_inner = 0;
+        float half = lw * 0.5f;
+        /* The ring is lw wide, centred on the path. Below a radius of lw/2 the inner
+         * corners are square and inset by lw/2 (at most half the shorter side), so
+         * the straight edges keep their full width (#167). Radius 0 is a rectangle:
+         * square outer corners as well. */
+        float corner_in = fmaxf(fr, fminf(half, max_r));
+        float r_inner = fmaxf(fr - half, 0.0f);
+        float r_outer = fr > 0.0f ? fr + half : 0.0f;
+        float miter = fr > 0.0f ? 0.0f : half;
 
         /* Build inner and outer perimeter points */
         int pts_per_corner = segs + 1;
@@ -9351,23 +9357,22 @@ ZEND_FUNCTION(vio_rounded_rect)
         float *outer = emalloc(sizeof(float) * total_pts * 2);
         int pi = 0;
 
-        /* For inner perimeter, inset the straight edges by lw/2 as well */
-        float inset = lw * 0.5f;
-
-        float corner_centers[4][3] = {
-            {fx + fr,      fy + fr,      (float)M_PI},
-            {fx + fw - fr, fy + fr,      (float)M_PI * 1.5f},
-            {fx + fw - fr, fy + fh - fr, 0.0f},
-            {fx + fr,      fy + fh - fr, (float)M_PI * 0.5f},
+        /* Per corner: the direction from the corner into the rect and the arc start. */
+        float corner_dirs[4][3] = {
+            { 1.0f,  1.0f, (float)M_PI},
+            {-1.0f,  1.0f, (float)M_PI * 1.5f},
+            {-1.0f, -1.0f, 0.0f},
+            { 1.0f, -1.0f, (float)M_PI * 0.5f},
         };
 
         for (int c = 0; c < 4; c++) {
-            float ccx = corner_centers[c][0], ccy = corner_centers[c][1], start_a = corner_centers[c][2];
+            float dx = corner_dirs[c][0], dy = corner_dirs[c][1], start_a = corner_dirs[c][2];
+            float cx = dx > 0 ? fx : fx + fw, cy = dy > 0 ? fy : fy + fh;
             for (int s = 0; s <= segs; s++) {
                 float angle = start_a + ((float)s / (float)segs) * ((float)M_PI * 0.5f);
                 float cs = cosf(angle), sn = sinf(angle);
-                float ipx = ccx + cs * r_inner, ipy = ccy + sn * r_inner;
-                float opx = ccx + cs * r_outer, opy = ccy + sn * r_outer;
+                float ipx = cx + dx * corner_in + cs * r_inner, ipy = cy + dy * corner_in + sn * r_inner;
+                float opx = cx + dx * (fr - miter) + cs * r_outer, opy = cy + dy * (fr - miter) + sn * r_outer;
                 vio_2d_apply_transform(&ctx->state_2d, &ipx, &ipy);
                 vio_2d_apply_transform(&ctx->state_2d, &opx, &opy);
                 inner[pi * 2] = ipx; inner[pi * 2 + 1] = ipy;
