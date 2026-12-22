@@ -12148,6 +12148,7 @@ ZEND_FUNCTION(vio_shader_cache_stats)
     add_assoc_long(return_value, "hits", (zend_long)hits);
     add_assoc_long(return_value, "misses", (zend_long)misses);
     add_assoc_long(return_value, "stores", (zend_long)stores);
+    add_assoc_long(return_value, "translations", (zend_long)vio_translations());
 }
 
 /* Presentation facts (GAP-PHASE5 Block 5): ['buffer_count', 'frame_latency',

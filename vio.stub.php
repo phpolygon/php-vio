@@ -944,7 +944,11 @@ function vio_gpu_timings(VioContext $context): array|false {}
 /**
  * Counters of the on-disk shader cache (vio_create 'shader_cache'), cumulative
  * for the process: ['dir' => ?string (null when no cache directory is set), 'hits' => int,
- * 'misses' => int, 'stores' => int].
+ * 'misses' => int, 'stores' => int, 'translations' => int]. 'translations' counts
+ * the cacheable translation steps that ran: GLSL to SPIR-V, SPIR-V to HLSL and
+ * the reflection passes. With a filled cache these are read from disk. Not counted
+ * and not cached: SPIR-V to GLSL (OpenGL), SPIR-V to MSL (Metal) and the
+ * tessellation HLSL.
  */
 function vio_shader_cache_stats(): array {}
 

@@ -37,4 +37,20 @@ void        vio_shader_cache_note(int hits, int misses, int stores);
 /* Cumulative counters for tests / diagnostics (vio_shader_cache_stats()). */
 void        vio_shader_cache_stats(long *hits, long *misses, long *stores);
 
+/* ── Translation cache (#169) ────────────────────────────────────────
+ * glslang, SPIRV-Cross to HLSL and the reflection passes are pure functions of
+ * their inputs, so their results are kept in the same directory and a warm
+ * start skips them. Entries (<key>.vtc) carry their length and a checksum: a
+ * damaged one is a miss, its bytes never reach a parser. Not part of the
+ * hits / misses / stores counters, which stay about backend artifacts. */
+
+/* Start a key: the kind of translation plus the build of the code that does it. */
+uint64_t    vio_translation_key(const char *kind, const char *build);
+/* malloc'd payload with a NUL appended (free() it), or NULL on a miss. */
+void       *vio_translation_load(uint64_t key, size_t *out_len);
+void        vio_translation_store(uint64_t key, const void *data, size_t len);
+/* Count / read the translation steps that really ran. */
+void        vio_translation_ran(void);
+long        vio_translations(void);
+
 #endif /* VIO_SHADER_CACHE_H */

@@ -9,6 +9,7 @@
 #include "../php_vio.h"
 #include "../include/vio_types.h"   /* vio_shader_stage */
 #include "vio_shader_compiler.h"
+#include "vio_shader_cache.h"
 
 #ifdef HAVE_GLSLANG
 
@@ -42,8 +43,8 @@ void vio_shader_compiler_shutdown(void)
 /* Core compiler: GLSL source + an explicit glslang stage -> SPIR-V. Both the
  * graphics (vertex/fragment) and compute public entry points funnel through
  * here so the compile/link/emit logic lives in one place. */
-static uint32_t *vio_compile_stage_to_spirv_ex(const char *source, glslang_stage_t stage, int vulkan_1_2,
-                                               size_t *out_size, char **error_msg)
+static uint32_t *vio_glslang_compile(const char *source, glslang_stage_t stage, int vulkan_1_2,
+                                     size_t *out_size, char **error_msg)
 {
     if (!glslang_initialized) {
         if (error_msg) *error_msg = strdup("glslang not initialized");
@@ -147,6 +148,31 @@ static uint32_t *vio_compile_stage_to_spirv_ex(const char *source, glslang_stage
     glslang_program_delete(program);
     glslang_shader_delete(shader);
 
+    return spirv;
+}
+
+/* Cached by (source, stage, target): a warm shader cache skips glslang. */
+static uint32_t *vio_compile_stage_to_spirv_ex(const char *source, glslang_stage_t stage, int vulkan_1_2,
+                                               size_t *out_size, char **error_msg)
+{
+    uint64_t key = 0;
+    int cached = source && vio_shader_cache_dir() != NULL;
+    if (cached) {
+        int target[2] = { (int)stage, vulkan_1_2 };
+        key = vio_translation_key("glslang", __DATE__ " " __TIME__);
+        key = vio_shader_cache_hash_more(key, target, sizeof(target));
+        key = vio_shader_cache_hash_more(key, source, strlen(source));
+        size_t len = 0;
+        uint32_t *hit = (uint32_t *)vio_translation_load(key, &len);
+        if (hit && len >= 20 && len % 4 == 0 && hit[0] == 0x07230203u) {
+            *out_size = len;
+            return hit;
+        }
+        free(hit);
+    }
+    vio_translation_ran();
+    uint32_t *spirv = vio_glslang_compile(source, stage, vulkan_1_2, out_size, error_msg);
+    if (spirv && cached) vio_translation_store(key, spirv, *out_size);
     return spirv;
 }
 
