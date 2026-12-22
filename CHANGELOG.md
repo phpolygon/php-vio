@@ -1,3 +1,10 @@
+## [2.52.3](https://github.com/phpolygon/php-vio/compare/v2.52.2...v2.52.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* **2d:** keep all four edges of a rounded-rect outline with a tiny radius ([327bee3](https://github.com/phpolygon/php-vio/commit/327bee3addcd20c8fbd5c178b5c306d39f7154b1)), closes [#167](https://github.com/phpolygon/php-vio/issues/167)
+
 ## [2.52.2](https://github.com/phpolygon/php-vio/compare/v2.52.1...v2.52.2) (2026-12-21)
 
 
