@@ -15,11 +15,14 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <io.h>
+#include <process.h>
 #define vio_mkdir(p) _mkdir(p)
+#define vio_getpid() _getpid()
 #else
 #include <sys/stat.h>
 #include <unistd.h>
 #define vio_mkdir(p) mkdir((p), 0755)
+#define vio_getpid() getpid()
 #endif
 
 static char vio_cache_dir[1024];
@@ -50,7 +53,9 @@ const char *vio_shader_cache_dir(void)
     return vio_cache_enabled ? vio_cache_dir : NULL;
 }
 
-uint64_t vio_shader_cache_hash_more(uint64_t h, const void *data, size_t len)
+/* Never inlined: callers pass strlen(source) as `len`, and an inlined loop was
+ * measured to cost quadratic time (16 s for a 250 KB shader, MSVC with LTCG). */
+zend_never_inline uint64_t vio_shader_cache_hash_more(uint64_t h, const void *data, size_t len)
 {
     const unsigned char *p = (const unsigned char *)data;
     for (size_t i = 0; i < len; i++) {
@@ -114,6 +119,78 @@ int vio_shader_cache_store(uint64_t key, const char *ext, const void *data, size
     if (rename(tmp, path) != 0) { remove(tmp); return -1; }
     vio_cache_stores++;
     return 0;
+}
+
+/* ── Translation cache (#169) ────────────────────────────────────── */
+
+typedef struct {
+    char     magic[4];   /* "VTC1" */
+    uint32_t reserved;
+    uint64_t length;     /* payload bytes */
+    uint64_t checksum;   /* FNV-1a of the payload */
+} vio_translation_header;
+
+static long vio_translation_count = 0;
+
+void vio_translation_ran(void) { vio_translation_count++; }
+long vio_translations(void) { return vio_translation_count; }
+
+uint64_t vio_translation_key(const char *kind, const char *build)
+{
+    uint64_t h = vio_shader_cache_hash(kind, build, strlen(build));
+    return vio_shader_cache_hash_more(h, "|", 1);
+}
+
+void *vio_translation_load(uint64_t key, size_t *out_len)
+{
+    if (out_len) *out_len = 0;
+    char path[1200];
+    if (!vio_cache_enabled || !vio_cache_path(path, sizeof(path), key, "vtc", NULL)) return NULL;
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+
+    vio_translation_header h;
+    unsigned char *data = NULL;
+    long size = 0;
+    if (fread(&h, 1, sizeof(h), f) == sizeof(h) && memcmp(h.magic, "VTC1", 4) == 0
+        && fseek(f, 0, SEEK_END) == 0 && (size = ftell(f)) >= (long)sizeof(h)
+        && h.length == (uint64_t)(size - (long)sizeof(h))
+        && fseek(f, (long)sizeof(h), SEEK_SET) == 0) {
+        data = (unsigned char *)malloc((size_t)h.length + 1);
+        if (data && (fread(data, 1, (size_t)h.length, f) != (size_t)h.length
+                     || vio_shader_cache_hash_more(1469598103934665603ULL, data, (size_t)h.length) != h.checksum)) {
+            free(data);
+            data = NULL;
+        }
+    }
+    fclose(f);
+    if (data) {
+        data[h.length] = '\0';
+        if (out_len) *out_len = (size_t)h.length;
+    }
+    return data;
+}
+
+void vio_translation_store(uint64_t key, const void *data, size_t len)
+{
+    static unsigned int serial = 0;
+    char path[1200], tmp[1200], suffix[48];
+    if (!vio_cache_enabled || !data) return;
+    /* A temp name of its own: threads and processes may store the same key. */
+    snprintf(suffix, sizeof(suffix), ".%lu.%u.tmp", (unsigned long)vio_getpid(), ++serial);
+    if (!vio_cache_path(path, sizeof(path), key, "vtc", NULL) || !vio_cache_path(tmp, sizeof(tmp), key, "vtc", suffix)) return;
+
+    vio_translation_header h = { {'V', 'T', 'C', '1'}, 0, (uint64_t)len,
+                                 vio_shader_cache_hash_more(1469598103934665603ULL, data, len) };
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    int ok = fwrite(&h, 1, sizeof(h), f) == sizeof(h) && fwrite(data, 1, len, f) == len;
+    if (fclose(f) != 0) ok = 0;
+    if (ok) {
+        remove(path);          /* rename() does not overwrite on Windows */
+        ok = rename(tmp, path) == 0;
+    }
+    if (!ok) remove(tmp);
 }
 
 void vio_shader_cache_note(int hits, int misses, int stores)

@@ -10,6 +10,7 @@
 #include "vio_shader.h"
 #include "vio_shader_reflect.h"
 #include "vio_shader_compiler.h"
+#include "vio_shader_cache.h"
 #include "vio_tess_hlsl.h"
 #include <string.h>
 #include <ctype.h>
@@ -1287,8 +1288,8 @@ static char *vio_hlsl_fix_int64_buffer_atomics(char *hlsl)
     return out;
 }
 
-char *vio_spirv_to_hlsl_hooked(const uint32_t *spirv, size_t word_count, int shader_model,
-                               int fixup_depth, const vio_hlsl_hooks *hooks, char **error_msg)
+static char *vio_spirv_to_hlsl_translate(const uint32_t *spirv, size_t word_count, int shader_model,
+                                         int fixup_depth, const vio_hlsl_hooks *hooks, char **error_msg)
 {
     spvc_context ctx = NULL;
     spvc_parsed_ir ir = NULL;
@@ -1596,8 +1597,8 @@ static void copy_resources(spvc_compiler compiler, spvc_resources resources,
     }
 }
 
-int vio_spirv_reflect(const uint32_t *spirv, size_t spirv_size,
-                       vio_reflect_result *result, char **error_msg)
+static int vio_spirv_reflect_translate(const uint32_t *spirv, size_t spirv_size,
+                                       vio_reflect_result *result, char **error_msg)
 {
     memset(result, 0, sizeof(vio_reflect_result));
 
@@ -1695,7 +1696,7 @@ int vio_spvc_combine_separate(void *compiler_handle)
     return (int)cn;
 }
 
-int vio_spirv_separate_images(const uint32_t *spirv, size_t spirv_size, char (*names)[64], int max)
+static int vio_spirv_separate_images_translate(const uint32_t *spirv, size_t spirv_size, char (*names)[64], int max)
 {
     spvc_context ctx = NULL;
     spvc_parsed_ir ir = NULL;
@@ -1719,7 +1720,7 @@ int vio_spirv_separate_images(const uint32_t *spirv, size_t spirv_size, char (*n
     return n;
 }
 
-int vio_spirv_uniform_block_binding(const uint32_t *spirv, size_t spirv_size)
+static int vio_spirv_uniform_block_binding_translate(const uint32_t *spirv, size_t spirv_size)
 {
     spvc_context ctx = NULL;
     spvc_parsed_ir ir = NULL;
@@ -1755,8 +1756,8 @@ static vio_uniform_entry *vio_uniform_slot(vio_uniform_entry **entries, int *cap
     return &(*entries)[count];
 }
 
-int vio_spirv_get_uniform_offsets(const uint32_t *spirv, size_t spirv_size,
-                                   vio_uniform_entry **entries, int *total_size)
+static int vio_spirv_get_uniform_offsets_translate(const uint32_t *spirv, size_t spirv_size,
+                                                   vio_uniform_entry **entries, int *total_size)
 {
     spvc_context ctx = NULL;
     spvc_parsed_ir ir = NULL;
@@ -1902,6 +1903,253 @@ int vio_spirv_get_uniform_offsets(const uint32_t *spirv, size_t spirv_size,
     return count;
 }
 
+/* ── Cached translation and reflection (#169) ─────────────────────── */
+
+#define VIO_REFLECT_BUILD __DATE__ " " __TIME__
+
+/* Key of a pass over one SPIR-V module; SPIRV-Cross's own revision is part of it. */
+static uint64_t vio_spirv_key(const char *kind, const uint32_t *spirv, size_t bytes)
+{
+    const char *revision = spvc_get_commit_revision_and_timestamp();
+    uint64_t key = vio_translation_key(kind, VIO_REFLECT_BUILD);
+    if (revision) key = vio_shader_cache_hash_more(key, revision, strlen(revision));
+    key = vio_shader_cache_hash_more(key, &bytes, sizeof(bytes));
+    return vio_shader_cache_hash_more(key, spirv, bytes);
+}
+
+/* HLSL depends on the SPIR-V, the target, the 16-bit switch and the shader-wide
+ * sampler plan. Calls with hooks (tessellation) are not cached. */
+char *vio_spirv_to_hlsl_hooked(const uint32_t *spirv, size_t word_count, int shader_model,
+                               int fixup_depth, const vio_hlsl_hooks *hooks, char **error_msg)
+{
+    uint64_t key = 0;
+    int cached = !hooks && spirv && vio_shader_cache_dir() != NULL && !getenv("VIO_DUMP_HLSL");
+    if (cached) {
+        const vio_sampler_plan *plan = vio_sampler_plan_current();
+        int options[5] = { shader_model, fixup_depth, vio_hlsl_16bit_types,
+                           plan ? plan->count : -1, plan ? plan->gs_writes_primid : 0 };
+        key = vio_spirv_key("hlsl", spirv, word_count * sizeof(uint32_t));
+        key = vio_shader_cache_hash_more(key, options, sizeof(options));
+        for (int i = 0; plan && i < plan->count; i++) {
+            key = vio_shader_cache_hash_more(key, plan->names[i], strlen(plan->names[i]) + 1);
+            key = vio_shader_cache_hash_more(key, &plan->reg[i], sizeof(plan->reg[i]));
+            key = vio_shader_cache_hash_more(key, &plan->is_depth[i], sizeof(plan->is_depth[i]));
+        }
+        size_t len = 0;
+        char *hit = (char *)vio_translation_load(key, &len);
+        if (hit) return hit;
+    }
+    vio_translation_ran();
+    char *hlsl = vio_spirv_to_hlsl_translate(spirv, word_count, shader_model, fixup_depth, hooks, error_msg);
+    if (hlsl && cached) vio_translation_store(key, hlsl, strlen(hlsl));
+    return hlsl;
+}
+
+/* Serialised vio_reflect_result: six lists of fixed fields plus the name. */
+typedef struct { unsigned char *data; size_t len, cap; int failed; } vio_blob;
+
+static void vio_blob_put(vio_blob *b, const void *p, size_t n)
+{
+    if (b->failed) return;
+    if (b->len + n > b->cap) {
+        size_t cap = (b->len + n) * 2 + 256;
+        unsigned char *grown = (unsigned char *)realloc(b->data, cap);
+        if (!grown) { b->failed = 1; return; }
+        b->data = grown;
+        b->cap = cap;
+    }
+    memcpy(b->data + b->len, p, n);
+    b->len += n;
+}
+
+static int vio_blob_get(const unsigned char **p, const unsigned char *end, void *out, size_t n)
+{
+    if ((size_t)(end - *p) < n) return 0;
+    memcpy(out, *p, n);
+    *p += n;
+    return 1;
+}
+
+static void vio_reflect_lists(vio_reflect_result *r, vio_reflect_resource ***lists, int **counts)
+{
+    lists[0] = &r->inputs;          counts[0] = &r->input_count;
+    lists[1] = &r->uniforms;        counts[1] = &r->uniform_count;
+    lists[2] = &r->textures;        counts[2] = &r->texture_count;
+    lists[3] = &r->ubos;            counts[3] = &r->ubo_count;
+    lists[4] = &r->storage_buffers; counts[4] = &r->storage_buffer_count;
+    lists[5] = &r->storage_images;  counts[5] = &r->storage_image_count;
+}
+
+static void vio_reflect_store(uint64_t key, vio_reflect_result *r)
+{
+    vio_reflect_resource **lists[6];
+    int *counts[6];
+    vio_blob b = {0};
+    vio_reflect_lists(r, lists, counts);
+    for (int l = 0; l < 6; l++) {
+        vio_blob_put(&b, counts[l], sizeof(int));
+        for (int i = 0; i < *counts[l]; i++) {
+            const vio_reflect_resource *e = &(*lists[l])[i];
+            unsigned int f[7] = { e->id, e->set, e->binding, e->location, e->vecsize, e->columns, e->is_depth };
+            unsigned int n = e->name ? (unsigned int)strlen(e->name) : 0;
+            vio_blob_put(&b, f, sizeof(f));
+            vio_blob_put(&b, &n, sizeof(n));
+            if (n) vio_blob_put(&b, e->name, n);
+        }
+    }
+    if (!b.failed) vio_translation_store(key, b.data, b.len);
+    free(b.data);
+}
+
+static int vio_reflect_load(uint64_t key, vio_reflect_result *r)
+{
+    size_t len = 0;
+    unsigned char *data = (unsigned char *)vio_translation_load(key, &len);
+    if (!data) return 0;
+
+    vio_reflect_resource **lists[6];
+    int *counts[6];
+    const unsigned char *p = data, *end = data + len;
+    int ok = 1;
+    memset(r, 0, sizeof(*r));
+    vio_reflect_lists(r, lists, counts);
+    for (int l = 0; ok && l < 6; l++) {
+        int count = 0;
+        ok = vio_blob_get(&p, end, &count, sizeof(count)) && count >= 0 && (size_t)count <= len;
+        if (!ok || count == 0) continue;
+        *lists[l] = calloc((size_t)count, sizeof(vio_reflect_resource));
+        if (!*lists[l]) { ok = 0; break; }
+        for (int i = 0; ok && i < count; i++) {
+            vio_reflect_resource *e = &(*lists[l])[i];
+            unsigned int f[7], n = 0;
+            ok = vio_blob_get(&p, end, f, sizeof(f)) && vio_blob_get(&p, end, &n, sizeof(n)) && n <= (size_t)(end - p);
+            if (!ok) break;
+            char *name = (char *)malloc((size_t)n + 1);
+            if (!name) { ok = 0; break; }
+            memcpy(name, p, n);
+            name[n] = '\0';
+            p += n;
+            e->name = name;
+            e->id = f[0]; e->set = f[1]; e->binding = f[2]; e->location = f[3];
+            e->vecsize = f[4]; e->columns = f[5]; e->is_depth = f[6];
+            *counts[l] = i + 1;
+        }
+    }
+    free(data);
+    if (!ok) vio_reflect_free(r);
+    return ok;
+}
+
+int vio_spirv_reflect(const uint32_t *spirv, size_t spirv_size,
+                      vio_reflect_result *result, char **error_msg)
+{
+    uint64_t key = 0;
+    int cached = spirv && vio_shader_cache_dir() != NULL;
+    if (cached) {
+        key = vio_spirv_key("reflect", spirv, spirv_size);
+        if (vio_reflect_load(key, result)) return 0;
+    }
+    vio_translation_ran();
+    int rc = vio_spirv_reflect_translate(spirv, spirv_size, result, error_msg);
+    if (rc == 0 && cached) vio_reflect_store(key, result);
+    return rc;
+}
+
+int vio_spirv_separate_images(const uint32_t *spirv, size_t spirv_size, char (*names)[64], int max)
+{
+    uint64_t key = 0;
+    int cached = spirv && vio_shader_cache_dir() != NULL;
+    if (cached) {
+        int options[2] = { max, names != NULL };
+        key = vio_spirv_key("separate", spirv, spirv_size);
+        key = vio_shader_cache_hash_more(key, options, sizeof(options));
+        size_t len = 0;
+        char *hit = (char *)vio_translation_load(key, &len);
+        if (hit && len >= sizeof(int)) {
+            int n = 0;
+            memcpy(&n, hit, sizeof(n));
+            if (n >= 0 && n <= max && len == sizeof(int) + (names ? (size_t)n * 64 : 0)) {
+                if (names && n) memcpy(names, hit + sizeof(int), (size_t)n * 64);
+                free(hit);
+                return n;
+            }
+        }
+        free(hit);
+    }
+    vio_translation_ran();
+    int n = vio_spirv_separate_images_translate(spirv, spirv_size, names, max);
+    if (cached) {
+        vio_blob b = {0};
+        vio_blob_put(&b, &n, sizeof(n));
+        if (names && n > 0) vio_blob_put(&b, names, (size_t)n * 64);
+        if (!b.failed) vio_translation_store(key, b.data, b.len);
+        free(b.data);
+    }
+    return n;
+}
+
+int vio_spirv_uniform_block_binding(const uint32_t *spirv, size_t spirv_size)
+{
+    uint64_t key = 0;
+    int cached = spirv && vio_shader_cache_dir() != NULL;
+    if (cached) {
+        key = vio_spirv_key("block", spirv, spirv_size);
+        size_t len = 0;
+        int *hit = (int *)vio_translation_load(key, &len);
+        if (hit && len == sizeof(int)) {
+            int binding = *hit;
+            free(hit);
+            return binding;
+        }
+        free(hit);
+    }
+    vio_translation_ran();
+    int binding = vio_spirv_uniform_block_binding_translate(spirv, spirv_size);
+    if (cached) vio_translation_store(key, &binding, sizeof(binding));
+    return binding;
+}
+
+/* Payload: count, total size, then the entry table as it is in memory. */
+int vio_spirv_get_uniform_offsets(const uint32_t *spirv, size_t spirv_size,
+                                  vio_uniform_entry **entries, int *total_size)
+{
+    uint64_t key = 0;
+    int cached = spirv && vio_shader_cache_dir() != NULL;
+    if (cached) {
+        size_t entry_size = sizeof(vio_uniform_entry);
+        key = vio_spirv_key("offsets", spirv, spirv_size);
+        key = vio_shader_cache_hash_more(key, &entry_size, sizeof(entry_size));
+        size_t len = 0;
+        unsigned char *hit = (unsigned char *)vio_translation_load(key, &len);
+        if (hit && len >= 2 * sizeof(int)) {
+            int head[2];
+            memcpy(head, hit, sizeof(head));
+            if (head[0] >= 0 && len == sizeof(head) + (size_t)head[0] * entry_size) {
+                if (*entries) efree(*entries);
+                *entries = NULL;
+                if (head[0] > 0) {
+                    *entries = safe_emalloc((size_t)head[0], entry_size, 0);
+                    memcpy(*entries, hit + sizeof(head), (size_t)head[0] * entry_size);
+                }
+                *total_size = head[1];
+                free(hit);
+                return head[0];
+            }
+        }
+        free(hit);
+    }
+    vio_translation_ran();
+    int count = vio_spirv_get_uniform_offsets_translate(spirv, spirv_size, entries, total_size);
+    if (cached) {
+        int head[2] = { count, *total_size };
+        vio_blob b = {0};
+        vio_blob_put(&b, head, sizeof(head));
+        if (count > 0) vio_blob_put(&b, *entries, (size_t)count * sizeof(vio_uniform_entry));
+        if (!b.failed) vio_translation_store(key, b.data, b.len);
+        free(b.data);
+    }
+    return count;
+}
 #else /* !HAVE_SPIRV_CROSS */
 
 void vio_hlsl_set_16bit_types(int enable) { (void)enable; }
